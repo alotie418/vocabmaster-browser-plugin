@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="popup.css">
+  <title>VocabMaster</title>
+</head>
+<body>
+  <header class="header">
+    <h1 class="logo">📖 VocabMaster</h1>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="translate">翻译</button>
+    <button class="tab" data-tab="library">单词库</button>
+    <button class="tab" data-tab="flashcard">闪卡</button>
+    <button class="tab" data-tab="settings">设置</button>
+  </nav>
+
+  <!-- 翻译 Tab -->
+  <section id="tab-translate" class="tab-panel active">
+    <div class="input-group">
+      <input type="text" id="word-input" placeholder="输入英文单词或短语" autocomplete="off">
+      <textarea id="context-input" placeholder="粘贴上下文（可选，帮助 AI 精准识别词义）" rows="3"></textarea>
+      <button id="btn-translate" class="btn-primary">翻译</button>
+    </div>
+    <div id="translate-result" class="result-card hidden"></div>
+  </section>
+
+  <!-- 单词库 Tab -->
+  <section id="tab-library" class="tab-panel">
+    <div class="library-controls">
+      <input type="text" id="library-search" placeholder="搜索单词...">
+      <select id="library-sort">
+        <option value="created_at.desc">最近添加</option>
+        <option value="word.asc">字母顺序</option>
+        <option value="mastery.asc">掌握度↑</option>
+        <option value="freq_rank.desc">词频↓</option>
+      </select>
+    </div>
+    <div id="word-list" class="word-list"></div>
+    <div id="library-status" class="status-bar"></div>
+  </section>
+
+  <!-- 闪卡 Tab -->
+  <section id="tab-flashcard" class="tab-panel">
+    <div class="flashcard-controls">
+      <select id="flashcard-mode">
+        <option value="all">全部</option>
+        <option value="shuffle">乱序</option>
+        <option value="recent">最近添加</option>
+        <option value="high-freq">高频词优先</option>
+        <option value="difficult">困难词</option>
+      </select>
+      <button id="btn-start-practice" class="btn-primary btn-sm">开始练习</button>
+      <button id="btn-fullscreen" class="btn-secondary btn-sm" title="在新标签页中打开完整练习页面">全屏练习</button>
+    </div>
+    <div id="flashcard-area" class="flashcard-area hidden">
+      <div class="flashcard-progress"><span id="card-current">0</span> / <span id="card-total">0</span></div>
+      <div id="flashcard" class="flashcard">
+        <div class="flashcard-inner">
+          <div class="flashcard-front">
+            <div class="card-word" id="card-word"></div>
+            <div class="card-phonetic" id="card-phonetic"></div>
+            <button id="btn-card-speak" class="btn-card-speak" title="发音">🔊</button>
+            <div class="card-hint">点击或按空格翻牌 · P 发音</div>
+          </div>
+          <div class="flashcard-back">
+            <div class="card-pos" id="card-pos"></div>
+            <div class="card-translation" id="card-translation"></div>
+            <div class="card-meaning" id="card-meaning"></div>
+            <div class="card-examples" id="card-examples"></div>
+          </div>
+        </div>
+      </div>
+      <div class="flashcard-nav">
+        <button id="btn-prev" class="btn-nav">← 上一个</button>
+        <button id="btn-next" class="btn-nav">下一个 →</button>
+      </div>
+      <div class="mastery-buttons">
+        <button class="btn-mastery btn-unknown" data-mastery="0">不会</button>
+        <button class="btn-mastery btn-fuzzy" data-mastery="1">模糊</button>
+        <button class="btn-mastery btn-mastered" data-mastery="2">已掌握</button>
+      </div>
+    </div>
+    <div id="flashcard-empty" class="empty-state hidden">
+      <p>单词库为空，请先添加一些单词</p>
+    </div>
+  </section>
+
+  <!-- 设置 Tab -->
+  <section id="tab-settings" class="tab-panel">
+    <div class="settings-form">
+      <label>
+        <span>Supabase URL</span>
+        <input type="url" id="set-supaUrl" placeholder="https://xxx.supabase.co">
+      </label>
+      <label>
+        <span>Supabase Key</span>
+        <input type="text" id="set-supaKey" placeholder="eyJ...">
+      </label>
+      <label>
+        <span>Gemini API Key</span>
+        <input type="text" id="set-geminiKey" placeholder="AIza...">
+      </label>
+      <label>
+        <span>用户名</span>
+        <input type="text" id="set-userName" placeholder="你的用户名">
+      </label>
+      <div class="settings-actions">
+        <button id="btn-save-settings" class="btn-primary">保存设置</button>
+        <button id="btn-test-connection" class="btn-secondary">测试连接</button>
+      </div>
+      <div id="connection-status" class="connection-status hidden"></div>
+      <hr>
+      <button id="btn-export-csv" class="btn-secondary btn-full">导出 CSV</button>
+    </div>
+  </section>
+
+  <script src="../lib/storage.js"></script>
+  <script src="../lib/speech.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

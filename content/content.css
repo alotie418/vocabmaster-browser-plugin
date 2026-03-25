@@ -1,0 +1,5 @@
+/* Content script CSS — minimal, since bubble styles are in Shadow DOM */
+/* This file prevents a manifest loading error for the CSS reference */
+#vocabmaster-host {
+  all: initial;
+}
