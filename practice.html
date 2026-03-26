@@ -15,6 +15,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡练习</button>
+    <button class="tab" data-tab="grammar">语法练习</button>
   </nav>
 
   <main class="container">
@@ -97,6 +98,23 @@
       <div id="flashcard-empty" class="empty-state hidden">
         <p>单词库为空，请先添加一些单词</p>
       </div>
+    </section>
+
+    <!-- 语法练习 Tab -->
+    <section id="tab-grammar" class="tab-panel">
+      <div class="grammar-controls">
+        <select id="grammar-type">
+          <option value="mixed">综合练习</option>
+          <option value="fill">填空题</option>
+          <option value="correct">改错题</option>
+          <option value="compose">造句题</option>
+        </select>
+        <button id="btn-generate-grammar" class="btn-primary btn-sm">生成练习</button>
+        <button id="btn-regenerate" class="btn-secondary btn-sm hidden">再来一组</button>
+      </div>
+      <div id="grammar-point" class="grammar-point-card hidden"></div>
+      <div id="grammar-area"></div>
+      <div id="grammar-stats" class="grammar-stats hidden"></div>
     </section>
   </main>
 

@@ -15,6 +15,7 @@
     <button class="tab active" data-tab="translate">翻译</button>
     <button class="tab" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡</button>
+    <button class="tab" data-tab="grammar">语法</button>
     <button class="tab" data-tab="settings">设置</button>
   </nav>
 
@@ -106,6 +107,27 @@
     <div id="flashcard-empty" class="empty-state hidden">
       <p>单词库为空，请先添加一些单词</p>
     </div>
+  </section>
+
+  <!-- 语法 Tab -->
+  <section id="tab-grammar" class="tab-panel">
+    <div class="grammar-controls">
+      <select id="grammar-type">
+        <option value="mixed">综合练习</option>
+        <option value="fill">填空题</option>
+        <option value="correct">改错题</option>
+        <option value="compose">造句题</option>
+      </select>
+      <button id="btn-generate-grammar" class="btn-primary btn-sm">生成练习</button>
+    </div>
+    <div id="grammar-point" class="grammar-point-card hidden"></div>
+    <div id="grammar-area"></div>
+    <div id="grammar-nav" class="flashcard-nav hidden">
+      <button id="btn-grammar-prev" class="btn-nav">← 上一题</button>
+      <span id="grammar-progress" class="grammar-progress"></span>
+      <button id="btn-grammar-next" class="btn-nav">下一题 →</button>
+    </div>
+    <div id="grammar-stats" class="grammar-stats hidden"></div>
   </section>
 
   <!-- 设置 Tab -->

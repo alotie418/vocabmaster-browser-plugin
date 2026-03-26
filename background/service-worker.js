@@ -256,6 +256,32 @@ async function handleMessage(message) {
       return { ok: true, enriched, total: incomplete.length };
     }
 
+    case 'GENERATE_GRAMMAR': {
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      let wordList = [];
+      try {
+        if (config.supaUrl && config.supaKey && config.userName) {
+          const wordsResp = await supabaseGetWords(config, { sort: 'created_at.desc' });
+          wordList = wordsResp.data.map(w => w.word);
+        }
+      } catch {}
+      // Shuffle and pick 8 words
+      const shuffled = wordList.sort(() => Math.random() - 0.5);
+      const sample = shuffled.slice(0, Math.min(8, shuffled.length));
+      const exercises = await callGeminiGrammar(sample, message.exerciseType || 'mixed', config.geminiKey);
+      return { ok: true, data: exercises };
+    }
+
+    case 'JUDGE_SENTENCE': {
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      const result = await callGeminiJudge(message.sentence, message.requirement, config.geminiKey);
+      return { ok: true, data: result };
+    }
+
     default:
       return { ok: false, error: `未知消息类型: ${message.type}` };
   }
