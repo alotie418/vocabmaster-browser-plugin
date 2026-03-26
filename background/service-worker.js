@@ -140,6 +140,14 @@ async function handleMessage(message) {
       return { ok: true, gemini: geminiOk, supabase: supabaseOk, geminiError, supabaseError };
     }
 
+    case 'IMPORT_WORDS': {
+      if (!isConfigured(config)) {
+        return { ok: false, error: '请先完成设置' };
+      }
+      const result = await supabaseBatchSave(message.words, config);
+      return { ok: true, ...result };
+    }
+
     default:
       return { ok: false, error: `未知消息类型: ${message.type}` };
   }

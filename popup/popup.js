@@ -446,6 +446,91 @@ document.getElementById('btn-export-csv').addEventListener('click', async () => 
 });
 
 // ============================================================
+// CSV Import
+// ============================================================
+document.getElementById('btn-import-csv').addEventListener('click', () => {
+  document.getElementById('csv-file-input').click();
+});
+
+document.getElementById('csv-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = ''; // reset for re-import
+
+  try {
+    const text = await file.text();
+    const words = parseCSV(text);
+    if (words.length === 0) {
+      showToast('CSV 中没有找到有效的单词');
+      return;
+    }
+
+    showToast(`正在导入 ${words.length} 个单词...`);
+    const response = await chrome.runtime.sendMessage({ type: 'IMPORT_WORDS', words });
+    if (response.ok) {
+      showToast(`导入完成：${response.saved} 个新词，${response.skipped} 个已存在跳过`);
+    } else {
+      showToast(`导入失败：${response.error}`);
+    }
+  } catch (err) {
+    showToast('导入失败：文件格式错误');
+  }
+});
+
+function parseCSV(text) {
+  const lines = text.split('\n').map(l => l.trim()).filter(l => l);
+  if (lines.length < 2) return [];
+
+  // Parse header
+  const headers = parseCSVRow(lines[0]).map(h => h.trim().toLowerCase());
+  const wordIdx = headers.indexOf('word');
+  if (wordIdx === -1) return [];
+
+  const words = [];
+  for (let i = 1; i < lines.length; i++) {
+    const values = parseCSVRow(lines[i]);
+    const obj = {};
+    headers.forEach((h, idx) => {
+      if (values[idx] !== undefined) obj[h] = values[idx];
+    });
+    if (obj.word && obj.word.trim()) {
+      words.push(obj);
+    }
+  }
+  return words;
+}
+
+function parseCSVRow(line) {
+  const result = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        result.push(current);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+  }
+  result.push(current);
+  return result;
+}
+
+// ============================================================
 // Utilities
 // ============================================================
 function escapeHtml(str) {

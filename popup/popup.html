@@ -114,7 +114,11 @@
       </div>
       <div id="connection-status" class="connection-status hidden"></div>
       <hr>
-      <button id="btn-export-csv" class="btn-secondary btn-full">导出 CSV</button>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-export-csv" class="btn-secondary" style="flex:1;">导出 CSV</button>
+        <button id="btn-import-csv" class="btn-secondary" style="flex:1;">导入 CSV</button>
+      </div>
+      <input type="file" id="csv-file-input" accept=".csv" style="display:none;">
     </div>
   </section>
 
