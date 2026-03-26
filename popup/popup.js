@@ -174,15 +174,32 @@ async function loadWordLibrary() {
 
   listEl.innerHTML = '<div class="loading">加载中</div>';
 
+  const posFilter = document.getElementById('library-filter-pos').value;
+  const freqFilter = document.getElementById('library-filter-freq').value;
+
   try {
+    const options = { sort, search };
+    if (posFilter) options.posFilter = posFilter;
+    if (freqFilter) options.freqFilter = freqFilter;
     const response = await chrome.runtime.sendMessage({
       type: 'GET_WORDS',
-      options: { sort, search, limit: 100 }
+      options
     });
     if (response.ok) {
       libraryWords = response.data;
       renderWordList(libraryWords, listEl);
       statusEl.textContent = `共 ${response.total || libraryWords.length} 个单词`;
+
+      // Check for incomplete words and show enrich bar
+      const enrichBar = document.getElementById('enrich-bar');
+      const incompleteCount = libraryWords.filter(w => !w.translation || !w.meaning_en || !w.examples).length;
+      if (incompleteCount > 0) {
+        document.getElementById('enrich-info').textContent = `${incompleteCount} 个单词缺少翻译数据`;
+        enrichBar.classList.remove('hidden');
+      } else {
+        enrichBar.classList.add('hidden');
+      }
+
       if (response.rlsWarning && libraryWords.length === 0) {
         listEl.innerHTML = `<div class="empty-state">
           <p>⚠️ 单词已保存但无法读取</p>
@@ -238,6 +255,42 @@ function renderWordList(words, container) {
 }
 
 document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-pos').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-freq').addEventListener('change', loadWordLibrary);
+
+// Enrich incomplete words
+document.getElementById('btn-enrich').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-enrich');
+  const progressEl = document.getElementById('enrich-progress');
+  btn.disabled = true;
+  btn.textContent = '补全中...';
+  progressEl.classList.remove('hidden');
+  progressEl.textContent = '正在准备...';
+
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'ENRICH_WORDS' });
+    if (response.ok) {
+      progressEl.textContent = `补全完成：${response.enriched} 个单词已更新`;
+      document.getElementById('enrich-bar').classList.add('hidden');
+      loadWordLibrary();
+    } else {
+      progressEl.textContent = `补全失败：${response.error}`;
+    }
+  } catch {
+    progressEl.textContent = '补全失败';
+  }
+
+  btn.disabled = false;
+  btn.textContent = '补全数据';
+});
+
+// Listen for enrich progress
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.type === 'ENRICH_PROGRESS') {
+    const progressEl = document.getElementById('enrich-progress');
+    progressEl.textContent = `正在翻译 (${message.current}/${message.total})：${message.word}`;
+  }
+});
 
 let searchTimer;
 document.getElementById('library-search').addEventListener('input', () => {
@@ -448,14 +501,29 @@ document.getElementById('btn-export-csv').addEventListener('click', async () => 
 // ============================================================
 // CSV Import
 // ============================================================
-document.getElementById('btn-import-csv').addEventListener('click', () => {
+const importBtn = document.getElementById('btn-import-csv');
+importBtn.addEventListener('click', () => {
   document.getElementById('csv-file-input').click();
+});
+
+// Listen for import progress from service worker
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.type === 'IMPORT_PROGRESS') {
+    const statusEl = document.getElementById('connection-status');
+    statusEl.classList.remove('hidden', 'success', 'error');
+    statusEl.style.whiteSpace = 'normal';
+    if (message.phase === 'translating') {
+      statusEl.textContent = `正在翻译 (${message.current}/${message.total})：${message.word}`;
+    } else if (message.phase === 'saving') {
+      statusEl.textContent = '翻译完成，正在保存到数据库...';
+    }
+  }
 });
 
 document.getElementById('csv-file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  e.target.value = ''; // reset for re-import
+  e.target.value = '';
 
   try {
     const text = await file.text();
@@ -465,70 +533,67 @@ document.getElementById('csv-file-input').addEventListener('change', async (e) =
       return;
     }
 
-    showToast(`正在导入 ${words.length} 个单词...`);
+    // Disable button during import
+    importBtn.disabled = true;
+    importBtn.textContent = '导入中...';
+
+    const statusEl = document.getElementById('connection-status');
+    const needsEnrich = words.some(w => !w.translation || !w.meaning_en);
+    if (needsEnrich) {
+      statusEl.classList.remove('hidden', 'success', 'error');
+      statusEl.textContent = `准备翻译 ${words.length} 个单词（缺少翻译数据的会自动通过 AI 补全）...`;
+    }
+
     const response = await chrome.runtime.sendMessage({ type: 'IMPORT_WORDS', words });
+
+    importBtn.disabled = false;
+    importBtn.textContent = '导入 CSV';
+
     if (response.ok) {
-      showToast(`导入完成：${response.saved} 个新词，${response.skipped} 个已存在跳过`);
+      let msg = `导入完成：${response.saved} 个新词`;
+      if (response.skipped > 0) msg += `，${response.skipped} 个已存在跳过`;
+      if (response.enriched > 0) msg += `，${response.enriched} 个已自动翻译`;
+      statusEl.classList.remove('error');
+      statusEl.classList.add('success');
+      statusEl.textContent = msg;
+      showToast(msg);
     } else {
-      showToast(`导入失败：${response.error}`);
+      statusEl.classList.add('error');
+      statusEl.textContent = `导入失败：${response.error}`;
     }
   } catch (err) {
+    importBtn.disabled = false;
+    importBtn.textContent = '导入 CSV';
     showToast('导入失败：文件格式错误');
   }
 });
 
-function parseCSV(text) {
-  const lines = text.split('\n').map(l => l.trim()).filter(l => l);
-  if (lines.length < 2) return [];
+// ============================================================
+// Clear Library
+// ============================================================
+document.getElementById('btn-clear-library').addEventListener('click', async () => {
+  if (!confirm('确定要清空所有单词吗？此操作不可撤销！')) return;
+  if (!confirm('再次确认：清空后所有单词数据将永久删除，是否继续？')) return;
 
-  // Parse header
-  const headers = parseCSVRow(lines[0]).map(h => h.trim().toLowerCase());
-  const wordIdx = headers.indexOf('word');
-  if (wordIdx === -1) return [];
+  const btn = document.getElementById('btn-clear-library');
+  btn.disabled = true;
+  btn.textContent = '清空中...';
 
-  const words = [];
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseCSVRow(lines[i]);
-    const obj = {};
-    headers.forEach((h, idx) => {
-      if (values[idx] !== undefined) obj[h] = values[idx];
-    });
-    if (obj.word && obj.word.trim()) {
-      words.push(obj);
-    }
-  }
-  return words;
-}
-
-function parseCSVRow(line) {
-  const result = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        current += ch;
-      }
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'CLEAR_LIBRARY' });
+    if (response.ok) {
+      showToast('单词库已清空');
+      loadWordLibrary();
     } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ',') {
-        result.push(current);
-        current = '';
-      } else {
-        current += ch;
-      }
+      showToast(`清空失败：${response.error}`);
     }
+  } catch {
+    showToast('清空失败');
   }
-  result.push(current);
-  return result;
-}
+
+  btn.disabled = false;
+  btn.textContent = '清空单词库';
+});
 
 // ============================================================
 // Utilities

@@ -144,8 +144,116 @@ async function handleMessage(message) {
       if (!isConfigured(config)) {
         return { ok: false, error: '请先完成设置' };
       }
-      const result = await supabaseBatchSave(message.words, config);
-      return { ok: true, ...result };
+      // Enrich words missing key data via Gemini, then batch save
+      const words = message.words;
+      const enriched = [];
+      let enrichCount = 0;
+
+      for (let i = 0; i < words.length; i++) {
+        let w = words[i];
+        const needsEnrich = !w.translation || !w.meaning_en || !w.examples;
+
+        if (needsEnrich && config.geminiKey) {
+          // Send progress to popup
+          try {
+            chrome.runtime.sendMessage({
+              type: 'IMPORT_PROGRESS',
+              current: i + 1,
+              total: words.length,
+              word: w.word,
+              phase: 'translating'
+            });
+          } catch {}
+
+          try {
+            const data = await callGemini(w.word, '', config.geminiKey);
+            // Merge: keep existing CSV data, fill in missing fields from Gemini
+            w = {
+              word: w.word,
+              phonetic: w.phonetic || data.phonetic,
+              pos: w.pos || data.pos,
+              translation: w.translation || data.translation,
+              meaning_en: w.meaning_en || data.meaning_en,
+              freq_rank: w.freq_rank || data.freq_rank,
+              examples: data.examples || null,
+              mastery: w.mastery || 0
+            };
+            enrichCount++;
+          } catch (e) {
+            // Gemini failed for this word, save what we have
+          }
+
+          // Rate limit: wait 4s between Gemini calls
+          if (i < words.length - 1 && needsEnrich) {
+            await new Promise(r => setTimeout(r, 4000));
+          }
+        }
+
+        enriched.push(w);
+      }
+
+      // Send saving phase progress
+      try {
+        chrome.runtime.sendMessage({
+          type: 'IMPORT_PROGRESS',
+          current: words.length,
+          total: words.length,
+          phase: 'saving'
+        });
+      } catch {}
+
+      const result = await supabaseBatchSave(enriched, config);
+      return { ok: true, ...result, enriched: enrichCount };
+    }
+
+    case 'CLEAR_LIBRARY': {
+      if (!config.supaUrl || !config.supaKey || !config.userName) {
+        return { ok: false, error: '请先完成设置' };
+      }
+      await supabaseDeleteAllWords(config);
+      return { ok: true };
+    }
+
+    case 'ENRICH_WORDS': {
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      const incomplete = await supabaseGetIncompleteWords(config);
+      if (incomplete.length === 0) {
+        return { ok: true, enriched: 0, message: '所有单词数据已完整' };
+      }
+
+      let enriched = 0;
+      for (let i = 0; i < incomplete.length; i++) {
+        const word = incomplete[i];
+        try {
+          chrome.runtime.sendMessage({
+            type: 'ENRICH_PROGRESS',
+            current: i + 1,
+            total: incomplete.length,
+            word: word.word
+          });
+        } catch {}
+
+        try {
+          const data = await callGemini(word.word, word.context || '', config.geminiKey);
+          await supabaseUpdateWord(word.id, {
+            phonetic: word.phonetic || data.phonetic,
+            pos: word.pos || data.pos,
+            translation: word.translation || data.translation,
+            meaning_en: word.meaning_en || data.meaning_en,
+            freq_rank: word.freq_rank || data.freq_rank,
+            examples: data.examples || word.examples
+          }, config);
+          enriched++;
+        } catch {}
+
+        if (i < incomplete.length - 1) {
+          await new Promise(r => setTimeout(r, 4000));
+        }
+      }
+
+      return { ok: true, enriched, total: incomplete.length };
     }
 
     default:

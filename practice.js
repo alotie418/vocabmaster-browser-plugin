@@ -25,10 +25,16 @@ async function loadWordLibrary() {
 
   listEl.innerHTML = '<div class="loading">加载中</div>';
 
+  const posFilter = document.getElementById('library-filter-pos').value;
+  const freqFilter = document.getElementById('library-filter-freq').value;
+
   try {
+    const options = { sort, search };
+    if (posFilter) options.posFilter = posFilter;
+    if (freqFilter) options.freqFilter = freqFilter;
     const response = await chrome.runtime.sendMessage({
       type: 'GET_WORDS',
-      options: { sort, search, limit: 200 }
+      options
     });
     if (response.ok) {
       libraryWords = response.data;
@@ -79,11 +85,79 @@ function renderWordList(words, container) {
 }
 
 document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-pos').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-freq').addEventListener('change', loadWordLibrary);
 
 let searchTimer;
 document.getElementById('library-search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(loadWordLibrary, 300);
+});
+
+// ============================================================
+// CSV Import
+// ============================================================
+const importBtn = document.getElementById('btn-import-csv');
+importBtn.addEventListener('click', () => {
+  document.getElementById('csv-file-input').click();
+});
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.type === 'IMPORT_PROGRESS') {
+    const statusEl = document.getElementById('import-status');
+    statusEl.classList.remove('hidden');
+    if (message.phase === 'translating') {
+      statusEl.textContent = `正在翻译 (${message.current}/${message.total})：${message.word}`;
+    } else if (message.phase === 'saving') {
+      statusEl.textContent = '翻译完成，正在保存到数据库...';
+    }
+  }
+});
+
+document.getElementById('csv-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+
+  try {
+    const text = await file.text();
+    const words = parseCSV(text);
+    if (words.length === 0) {
+      alert('CSV 中没有找到有效的单词');
+      return;
+    }
+
+    importBtn.disabled = true;
+    importBtn.textContent = '导入中...';
+
+    const statusEl = document.getElementById('import-status');
+    const needsEnrich = words.some(w => !w.translation || !w.meaning_en);
+    if (needsEnrich) {
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = `准备翻译 ${words.length} 个单词...`;
+    }
+
+    const response = await chrome.runtime.sendMessage({ type: 'IMPORT_WORDS', words });
+
+    importBtn.disabled = false;
+    importBtn.textContent = '导入 CSV';
+
+    if (response.ok) {
+      let msg = `导入完成：${response.saved} 个新词`;
+      if (response.skipped > 0) msg += `，${response.skipped} 个已存在跳过`;
+      if (response.enriched > 0) msg += `，${response.enriched} 个已自动翻译`;
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = msg;
+      loadWordLibrary();
+    } else {
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = `导入失败：${response.error}`;
+    }
+  } catch {
+    importBtn.disabled = false;
+    importBtn.textContent = '导入 CSV';
+    alert('导入失败：文件格式错误');
+  }
 });
 
 // ============================================================

@@ -38,9 +38,28 @@
         <option value="mastery.asc">掌握度↑</option>
         <option value="freq_rank.desc">词频↓</option>
       </select>
+      <select id="library-filter-pos">
+        <option value="">全部词性</option>
+        <option value="noun">名词</option>
+        <option value="verb">动词</option>
+        <option value="adj">形容词</option>
+        <option value="adv">副词</option>
+        <option value="phrase">短语</option>
+      </select>
+      <select id="library-filter-freq">
+        <option value="">全部频率</option>
+        <option value="high">高频 (1-3)</option>
+        <option value="medium">中频 (4-6)</option>
+        <option value="low">低频 (7+)</option>
+      </select>
     </div>
     <div id="word-list" class="word-list"></div>
     <div id="library-status" class="status-bar"></div>
+    <div id="enrich-bar" class="enrich-bar hidden">
+      <span id="enrich-info"></span>
+      <button id="btn-enrich" class="btn-primary btn-sm">补全数据</button>
+    </div>
+    <div id="enrich-progress" class="status-bar hidden"></div>
   </section>
 
   <!-- 闪卡 Tab -->
@@ -119,11 +138,13 @@
         <button id="btn-import-csv" class="btn-secondary" style="flex:1;">导入 CSV</button>
       </div>
       <input type="file" id="csv-file-input" accept=".csv" style="display:none;">
+      <button id="btn-clear-library" class="btn-danger">清空单词库</button>
     </div>
   </section>
 
   <script src="../lib/storage.js"></script>
   <script src="../lib/speech.js"></script>
+  <script src="../lib/csv.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

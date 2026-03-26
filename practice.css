@@ -93,6 +93,19 @@ body {
 
 .btn-sm { padding: 8px 20px; font-size: 14px; }
 
+.btn-secondary {
+  padding: 10px 20px;
+  background: #fff;
+  color: #4A90D9;
+  border: 1px solid #4A90D9;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-secondary:hover { background: #f0f7ff; }
+.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
 .btn-nav {
   padding: 10px 24px;
   background: #fff;
@@ -111,6 +124,7 @@ body {
 /* Library Tab */
 .library-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 16px;
 }
