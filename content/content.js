@@ -206,7 +206,7 @@
 
       sendMessage({ type: 'SAVE_WORD', wordData: data }, (resp) => {
         if (chrome.runtime.lastError || !resp || !resp.ok) {
-          btn.textContent = '保存失败';
+          btn.textContent = resp?.error || '保存失败';
           btn.disabled = false;
           return;
         }

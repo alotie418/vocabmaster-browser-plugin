@@ -1,4 +1,10 @@
-importScripts('../lib/storage.js', '../lib/gemini.js', '../lib/supabase.js');
+import { getConfig, isConfigured } from '../lib/storage.js';
+import { callGemini, callGeminiGrammar, callGeminiJudge } from '../lib/gemini.js';
+import {
+  supabaseSaveWord, supabaseGetWords, supabaseUpdateWord,
+  supabaseUpdateMastery, supabaseDeleteWord, supabaseBatchSave,
+  supabaseDeleteAllWords, supabaseGetIncompleteWords, supabaseCheckConnection
+} from '../lib/supabase.js';
 
 // ============================================================
 // Context Menu
@@ -274,6 +280,11 @@ async function handleMessage(message) {
       return { ok: true, data: exercises };
     }
 
+    case 'TTS': {
+      const audioBase64 = await googleTTS(message.word);
+      return { ok: true, audio: audioBase64 };
+    }
+
     case 'JUDGE_SENTENCE': {
       if (!config.geminiKey) {
         return { ok: false, error: '请先配置 Gemini API Key' };
@@ -295,7 +306,11 @@ async function saveWordWithFallback(wordData, config) {
     const data = await supabaseSaveWord(wordData, config);
     await flushPendingSync(config);
     return { ok: true, data };
-  } catch {
+  } catch (e) {
+    // Duplicate word error: return failure directly, don't queue offline
+    if (e.message.includes('已在词库中')) {
+      return { ok: false, error: e.message };
+    }
     const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
     pendingSync.push({ ...wordData, _queuedAt: Date.now() });
     await chrome.storage.local.set({ pendingSync });
@@ -317,4 +332,20 @@ async function flushPendingSync(config) {
     }
   }
   await chrome.storage.local.set({ pendingSync: remaining });
+}
+
+// ============================================================
+// Google Translate TTS
+// ============================================================
+async function googleTTS(text) {
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=${encodeURIComponent(text)}`;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`TTS request failed: ${resp.status}`);
+  const buf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }

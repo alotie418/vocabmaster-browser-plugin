@@ -1,3 +1,5 @@
+import { getConfig, saveConfig } from '../lib/storage.js';
+
 // ============================================================
 // Tab Switching
 // ============================================================
@@ -151,7 +153,7 @@ function renderTranslateResult(data, container) {
         btn.textContent = '已保存 ✓';
         if (response.offline) showToast('已离线保存，稍后自动同步');
       } else {
-        btn.textContent = '保存失败';
+        btn.textContent = response.error || '保存失败';
         btn.disabled = false;
       }
     } catch {
