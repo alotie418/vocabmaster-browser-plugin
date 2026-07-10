@@ -5,6 +5,22 @@
   const HOST_ID = 'vocabmaster-host';
   let currentHost = null;
 
+  // ============================================================
+  // Settings (chrome.storage.sync, live-updated)
+  // ============================================================
+  // selectionTrigger: 'auto' = translate on select, 'icon' = show a small
+  // trigger button first, 'off' = selection translation disabled
+  const settings = { selectionTrigger: 'auto' };
+
+  chrome.storage.sync.get({ selectionTrigger: 'auto' }, (v) => {
+    settings.selectionTrigger = v.selectionTrigger || 'auto';
+  });
+  chrome.storage.onChanged.addListener((changes, ns) => {
+    if (ns === 'sync' && changes.selectionTrigger) {
+      settings.selectionTrigger = changes.selectionTrigger.newValue || 'auto';
+    }
+  });
+
   // Check if extension context is still valid
   function isExtensionValid() {
     try {
@@ -30,24 +46,53 @@
   // ============================================================
   // Selection Detection
   // ============================================================
+  function isEditableTarget(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
+  }
+
+  // 'word' → vocabulary lookup card, 'sentence' → whole-sentence translation
+  function classifySelection(text) {
+    if (text.length <= 80 && /^[a-zA-Z][\w\s'-]{0,78}$/.test(text)) return 'word';
+    // Longer mostly-ASCII selections get a sentence translation instead of silence
+    const asciiRatio = (text.match(/[\x20-\x7E]/g) || []).length / text.length;
+    if (text.length <= 300 && asciiRatio > 0.8 && /[a-zA-Z]{2}/.test(text)) return 'sentence';
+    return null;
+  }
+
   document.addEventListener('mouseup', (e) => {
     // Ignore clicks inside our own bubble
     if (currentHost && currentHost.contains(e.target)) return;
+    if (settings.selectionTrigger === 'off') return;
+    // Don't pop up while the user is editing text
+    if (isEditableTarget(e.target)) return;
 
     // Small delay to let selection finalize
     setTimeout(() => {
       const selection = window.getSelection();
-      const text = selection?.toString().trim();
+      const raw = selection?.toString().trim();
+      if (!raw || selection.rangeCount === 0) return;
 
-      if (!text || text.length > 80) return;
-      // Must look like English text (allow apostrophes, hyphens, spaces for phrases)
-      if (!/^[a-zA-Z][\w\s'-]{0,78}$/.test(text)) return;
+      // Strip wrapping punctuation so selecting “word.” or "word" still works
+      const text = raw
+        .replace(/^["'“”‘’`(\[{]+/, '')
+        .replace(/["'“”‘’`)\]}.,!?;:]+$/, '')
+        .trim();
+      if (!text) return;
 
-      const range = selection.getRangeAt(0);
-      const rect = range.getBoundingClientRect();
-      const context = extractContext(selection);
+      const mode = classifySelection(text);
+      if (!mode) return;
 
-      showBubble(text, context, rect);
+      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      const context = mode === 'word' ? extractContext(selection) : '';
+
+      if (settings.selectionTrigger === 'icon') {
+        showTriggerIcon(text, context, rect, mode);
+      } else if (mode === 'word') {
+        showBubble(text, context, rect);
+      } else {
+        showSentenceBubble(text, rect);
+      }
     }, 10);
   });
 
@@ -94,7 +139,8 @@
   // ============================================================
   // Translation Bubble (Shadow DOM)
   // ============================================================
-  function showBubble(word, context, selectionRect) {
+  // Creates the shadow host with a loading card; returns the bubble element
+  function createBubble(headerText, selectionRect) {
     removeBubble();
 
     currentHost = document.createElement('div');
@@ -104,60 +150,155 @@
 
     const shadow = currentHost.attachShadow({ mode: 'closed' });
 
-    // Inject styles
     const style = document.createElement('style');
     style.textContent = getBubbleStyles();
     shadow.appendChild(style);
 
-    // Create bubble
     const bubble = document.createElement('div');
     bubble.className = 'vm-bubble';
     bubble.innerHTML = `
       <div class="vm-loading">
-        <div class="vm-word-header">${escapeHtml(word)}</div>
+        <div class="vm-word-header">${escapeHtml(headerText)}</div>
         <div class="vm-spinner"></div>
         <div class="vm-loading-text">正在翻译...</div>
       </div>
     `;
     shadow.appendChild(bubble);
 
-    // Position bubble
     positionBubble(currentHost, selectionRect);
+    return bubble;
+  }
 
-    // Request translation
+  function renderBubbleError(bubble, headerText, message) {
+    bubble.innerHTML = `
+      <div class="vm-error">
+        <div class="vm-word-header">${escapeHtml(headerText)}</div>
+        <div>${escapeHtml(message)}</div>
+        <button class="vm-btn vm-btn-close">关闭</button>
+      </div>
+    `;
+    bubble.querySelector('.vm-btn-close').addEventListener('click', removeBubble);
+  }
+
+  function showBubble(word, context, selectionRect) {
+    const bubble = createBubble(word, selectionRect);
+    const host = currentHost;
+
     sendMessage({ type: 'TRANSLATE', word, context }, (response) => {
       if (chrome.runtime.lastError || !response) {
-        bubble.innerHTML = `
-          <div class="vm-error">
-            <div class="vm-word-header">${escapeHtml(word)}</div>
-            <div>翻译失败，请检查设置</div>
-            <button class="vm-btn vm-btn-close">关闭</button>
-          </div>
-        `;
-        bubble.querySelector('.vm-btn-close').addEventListener('click', removeBubble);
+        renderBubbleError(bubble, word, '翻译失败，请检查设置');
         return;
       }
-
       if (!response.ok) {
-        bubble.innerHTML = `
-          <div class="vm-error">
-            <div class="vm-word-header">${escapeHtml(word)}</div>
-            <div>${escapeHtml(response.error)}</div>
-            <button class="vm-btn vm-btn-close">关闭</button>
-          </div>
-        `;
-        bubble.querySelector('.vm-btn-close').addEventListener('click', removeBubble);
+        renderBubbleError(bubble, word, response.error);
         return;
       }
 
       const data = response.data;
       data.context = context;
-      renderBubbleResult(bubble, data);
+      renderBubbleResult(bubble, data, !!response.saved);
+      // Re-measure: the result card is taller than the loading card.
+      // Skip if this bubble was already replaced by a newer one.
+      if (currentHost === host) positionBubble(host, selectionRect);
     });
   }
 
-  function renderBubbleResult(bubble, data) {
-    const freqClass = data.freq_rank <= 3 ? 'freq-common' : data.freq_rank <= 6 ? 'freq-medium' : 'freq-rare';
+  // ============================================================
+  // Sentence Translation Bubble
+  // ============================================================
+  function showSentenceBubble(sentence, selectionRect) {
+    const header = sentence.length > 40 ? sentence.slice(0, 40) + '…' : sentence;
+    const bubble = createBubble(header, selectionRect);
+    const host = currentHost;
+
+    sendMessage({ type: 'TRANSLATE_SENTENCE', sentence }, (response) => {
+      if (chrome.runtime.lastError || !response) {
+        renderBubbleError(bubble, header, '翻译失败，请检查设置');
+        return;
+      }
+      if (!response.ok) {
+        renderBubbleError(bubble, header, response.error);
+        return;
+      }
+      renderSentenceResult(bubble, sentence, response.data, selectionRect);
+      if (currentHost === host) positionBubble(host, selectionRect);
+    });
+  }
+
+  function renderSentenceResult(bubble, sentence, data, selectionRect) {
+    const terms = Array.isArray(data.key_terms) ? data.key_terms.slice(0, 3) : [];
+    const termsHtml = terms.length ? `
+      <div class="vm-terms">
+        <div class="vm-terms-title">重点词汇（点击查词）</div>
+        ${terms.map(t => `
+          <button class="vm-term" data-term="${escapeHtml(t.term)}">
+            ${escapeHtml(t.term)}<span class="vm-term-zh">${escapeHtml(t.meaning)}</span>
+          </button>
+        `).join('')}
+      </div>` : '';
+
+    bubble.innerHTML = `
+      <div class="vm-result">
+        <div class="vm-sentence-en">${escapeHtml(sentence)}</div>
+        <div class="vm-translation">${escapeHtml(data.translation)}</div>
+        ${termsHtml}
+        <div class="vm-actions">
+          <button class="vm-btn vm-btn-speak">发音</button>
+          <button class="vm-btn vm-btn-close">关闭</button>
+        </div>
+      </div>
+    `;
+
+    bubble.querySelector('.vm-btn-speak').addEventListener('click', () => speak(sentence));
+    bubble.querySelector('.vm-btn-close').addEventListener('click', removeBubble);
+    // Look up a highlighted term as a word, with the sentence as its context
+    bubble.querySelectorAll('.vm-term').forEach(btn => {
+      btn.addEventListener('click', () => {
+        showBubble(btn.dataset.term, sentence.slice(0, 300), selectionRect);
+      });
+    });
+  }
+
+  // ============================================================
+  // Trigger Icon (selectionTrigger === 'icon')
+  // ============================================================
+  function showTriggerIcon(text, context, rect, mode) {
+    removeBubble();
+
+    currentHost = document.createElement('div');
+    currentHost.id = HOST_ID;
+    currentHost.style.cssText = 'position:absolute;z-index:2147483647;';
+    document.body.appendChild(currentHost);
+
+    const shadow = currentHost.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = getBubbleStyles();
+    shadow.appendChild(style);
+
+    const icon = document.createElement('button');
+    icon.className = 'vm-trigger';
+    icon.textContent = '译';
+    icon.title = 'VocabMaster 翻译';
+    shadow.appendChild(icon);
+
+    const left = Math.min(
+      rect.right + 4 + window.scrollX,
+      window.innerWidth + window.scrollX - 40
+    );
+    currentHost.style.top = `${rect.bottom + 6 + window.scrollY}px`;
+    currentHost.style.left = `${left}px`;
+
+    icon.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (mode === 'word') showBubble(text, context, rect);
+      else showSentenceBubble(text, rect);
+    });
+  }
+
+  function renderBubbleResult(bubble, data, alreadySaved) {
+    // freq_rank comes straight from Gemini output — coerce before inserting into HTML
+    const freqRank = Number(data.freq_rank) || 0;
+    const freqClass = freqRank && freqRank <= 3 ? 'freq-common' : freqRank && freqRank <= 6 ? 'freq-medium' : 'freq-rare';
 
     let examplesHtml = '';
     if (data.examples && data.examples.length > 0) {
@@ -179,13 +320,13 @@
         </div>
         <div class="vm-tags">
           <span class="vm-pos">${escapeHtml(data.pos || '')}</span>
-          <span class="vm-freq ${freqClass}">词频 ${data.freq_rank || '?'}</span>
+          <span class="vm-freq ${freqClass}">词频 ${freqRank || '?'}</span>
         </div>
         <div class="vm-translation">${escapeHtml(data.translation)}</div>
         <div class="vm-meaning">${escapeHtml(data.meaning_en || '')}</div>
         ${examplesHtml}
         <div class="vm-actions">
-          <button class="vm-btn vm-btn-save">保存</button>
+          <button class="vm-btn vm-btn-save${alreadySaved ? ' saved' : ''}"${alreadySaved ? ' disabled' : ''}>${alreadySaved ? '已在词库 ✓' : '保存'}</button>
           <button class="vm-btn vm-btn-speak">发音</button>
           <button class="vm-btn vm-btn-close">关闭</button>
         </div>
@@ -222,15 +363,17 @@
   function positionBubble(host, rect) {
     const MARGIN = 8;
     const BUBBLE_WIDTH = 320;
-    const BUBBLE_MAX_HEIGHT = 400;
+    // Measure the rendered card so flipping uses the real height,
+    // not a worst-case estimate (falls back before first layout)
+    const height = host.offsetHeight || 400;
 
     let top = rect.bottom + MARGIN + window.scrollY;
     let left = rect.left + window.scrollX;
 
     // Flip above if below viewport
-    if (rect.bottom + MARGIN + BUBBLE_MAX_HEIGHT > window.innerHeight) {
-      top = rect.top - BUBBLE_MAX_HEIGHT - MARGIN + window.scrollY;
-      if (top < window.scrollY) top = rect.bottom + MARGIN + window.scrollY;
+    if (rect.bottom + MARGIN + height > window.innerHeight) {
+      const flipped = rect.top - height - MARGIN + window.scrollY;
+      if (flipped >= window.scrollY) top = flipped;
     }
 
     // Clamp horizontal
@@ -255,8 +398,8 @@
   // ============================================================
   // Notification (for context menu saves)
   // ============================================================
+  // Toast in the top-right corner; independent of (and doesn't dismiss) the bubble
   function showNotification(message) {
-    removeBubble();
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;top:20px;right:20px;z-index:2147483647;';
     document.body.appendChild(host);
@@ -294,9 +437,13 @@
   // Utilities
   // ============================================================
   function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    // Also escapes quotes so the result is safe inside HTML attributes
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function getBubbleStyles() {
@@ -395,6 +542,52 @@
       .vm-btn-speak:hover { background: #f0f7ff; }
       .vm-btn-close { background: #f5f5f5; color: #666; }
       .vm-btn-close:hover { background: #eee; }
+
+      /* Trigger icon (icon mode) */
+      .vm-trigger {
+        width: 28px; height: 28px;
+        border: none;
+        border-radius: 50%;
+        background: #4A90D9;
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 28px;
+        padding: 0;
+        text-align: center;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+        font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      .vm-trigger:hover { background: #3A7BC0; }
+
+      /* Sentence translation */
+      .vm-sentence-en {
+        color: #555;
+        font-size: 13px;
+        font-style: italic;
+        margin-bottom: 8px;
+        max-height: 90px;
+        overflow-y: auto;
+      }
+
+      /* Key terms in sentence mode */
+      .vm-terms { border-top: 1px solid #eee; margin-top: 8px; padding-top: 8px; }
+      .vm-terms-title { font-size: 11px; color: #999; margin-bottom: 6px; }
+      .vm-term {
+        display: inline-block;
+        margin: 0 6px 6px 0;
+        padding: 4px 8px;
+        border: 1px solid #cfe3f7;
+        border-radius: 6px;
+        background: #f0f7ff;
+        color: #4A90D9;
+        font-size: 12px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .vm-term:hover { background: #e0efff; }
+      .vm-term-zh { color: #888; margin-left: 4px; }
     `;
   }
 })();

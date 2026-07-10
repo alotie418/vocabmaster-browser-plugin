@@ -6,3 +6,8 @@
 safari/build/
 safari/DerivedData/
 safari/**/*.xcuserdata/
+
+# Cloudflare Worker
+worker/.dev.vars
+worker/.wrangler/
+worker/node_modules/

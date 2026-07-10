@@ -1,4 +1,9 @@
 import { getConfig, saveConfig } from '../lib/storage.js';
+import {
+  escapeHtml, renderWordList,
+  applyFlashcardMode, renderFlashcard,
+  createGrammarSession, renderGrammarCardHtml, bindGrammarCard
+} from '../lib/ui-shared.js';
 
 // ============================================================
 // Tab Switching
@@ -26,7 +31,7 @@ chrome.storage.local.get('lastTab', ({ lastTab }) => {
 // ============================================================
 // Settings Tab
 // ============================================================
-const settingsFields = ['supaUrl', 'supaKey', 'geminiKey', 'userName'];
+const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger'];
 
 async function loadSettings() {
   const config = await getConfig();
@@ -52,7 +57,7 @@ document.getElementById('btn-test-connection').addEventListener('click', async (
 
   try {
     const response = await chrome.runtime.sendMessage({ type: 'TEST_CONNECTION' });
-    if (response.gemini && response.supabase) {
+    if (response.gemini && response.db) {
       statusEl.classList.add('success');
       statusEl.textContent = '✓ 全部连接成功！';
     } else {
@@ -63,10 +68,10 @@ document.getElementById('btn-test-connection').addEventListener('click', async (
       } else {
         msg += `Gemini: ✗ ${response.geminiError || '失败'}\n`;
       }
-      if (response.supabase) {
-        msg += 'Supabase: ✓ 正常';
+      if (response.db) {
+        msg += '数据库: ✓ 正常';
       } else {
-        msg += `Supabase: ✗ ${response.supabaseError || '失败'}`;
+        msg += `数据库: ✗ ${response.dbError || '失败'}`;
       }
       statusEl.style.whiteSpace = 'pre-line';
       statusEl.textContent = msg;
@@ -101,17 +106,19 @@ async function translateWord() {
     if (response.ok) {
       currentTranslation = response.data;
       currentTranslation.context = context;
-      renderTranslateResult(response.data, resultEl);
+      renderTranslateResult(response.data, resultEl, !!response.saved);
     } else {
-      resultEl.innerHTML = `<div style="color:#c62828;padding:10px;">翻译失败：${response.error}</div>`;
+      resultEl.innerHTML = `<div style="color:#c62828;padding:10px;">翻译失败：${escapeHtml(response.error)}</div>`;
     }
   } catch (e) {
     resultEl.innerHTML = '<div style="color:#c62828;padding:10px;">无法连接到后台服务</div>';
   }
 }
 
-function renderTranslateResult(data, container) {
-  const freqClass = data.freq_rank <= 3 ? 'freq-common' : data.freq_rank <= 6 ? 'freq-medium' : 'freq-rare';
+function renderTranslateResult(data, container, alreadySaved) {
+  // freq_rank comes straight from Gemini output — coerce before inserting into HTML
+  const freqRank = Number(data.freq_rank) || 0;
+  const freqClass = freqRank && freqRank <= 3 ? 'freq-common' : freqRank && freqRank <= 6 ? 'freq-medium' : 'freq-rare';
   let examplesHtml = '';
   if (data.examples && data.examples.length > 0) {
     examplesHtml = '<div class="result-examples">' +
@@ -131,13 +138,13 @@ function renderTranslateResult(data, container) {
     </div>
     <div>
       <span class="result-pos">${escapeHtml(data.pos || '')}</span>
-      <span class="result-freq ${freqClass}">词频 ${data.freq_rank || '?'}</span>
+      <span class="result-freq ${freqClass}">词频 ${freqRank || '?'}</span>
     </div>
     <div class="result-translation">${escapeHtml(data.translation)}</div>
     <div class="result-meaning">${escapeHtml(data.meaning_en || '')}</div>
     ${examplesHtml}
     <div class="result-actions">
-      <button class="btn-save" id="btn-save-word">保存</button>
+      <button class="btn-save" id="btn-save-word"${alreadySaved ? ' disabled' : ''}>${alreadySaved ? '已在词库 ✓' : '保存'}</button>
       <button class="btn-speak" id="btn-speak-word">发音</button>
     </div>
   `;
@@ -189,7 +196,7 @@ async function loadWordLibrary() {
     });
     if (response.ok) {
       libraryWords = response.data;
-      renderWordList(libraryWords, listEl);
+      renderWordList(libraryWords, listEl, { onChanged: loadWordLibrary, notify: showToast });
       statusEl.textContent = `共 ${response.total || libraryWords.length} 个单词`;
 
       // Check for incomplete words and show enrich bar
@@ -202,58 +209,12 @@ async function loadWordLibrary() {
         enrichBar.classList.add('hidden');
       }
 
-      if (response.rlsWarning && libraryWords.length === 0) {
-        listEl.innerHTML = `<div class="empty-state">
-          <p>⚠️ 单词已保存但无法读取</p>
-          <p style="font-size:12px;margin-top:8px;color:#666;">可能是 Supabase 行级安全 (RLS) 阻止了查询。<br>请在 Supabase SQL Editor 中执行：</p>
-          <code style="display:block;background:#f0f0f0;padding:8px;border-radius:6px;font-size:11px;margin-top:8px;text-align:left;word-break:break-all;">ALTER TABLE vocab ENABLE ROW LEVEL SECURITY;<br>CREATE POLICY "Allow all with anon key" ON vocab FOR ALL USING (true) WITH CHECK (true);</code>
-        </div>`;
-      }
     } else {
-      listEl.innerHTML = `<div class="empty-state">加载失败：${response.error}</div>`;
+      listEl.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(response.error)}</div>`;
     }
   } catch {
     listEl.innerHTML = '<div class="empty-state">无法加载单词库</div>';
   }
-}
-
-function renderWordList(words, container) {
-  if (words.length === 0) {
-    container.innerHTML = '<div class="empty-state">暂无单词</div>';
-    return;
-  }
-
-  const masteryLabels = ['不会', '模糊', '已掌握'];
-  container.innerHTML = words.map((w, i) => `
-    <div class="word-item" data-index="${i}">
-      <div class="word-item-left">
-        <div class="word-item-word">${escapeHtml(w.word)}</div>
-        <div class="word-item-translation">${escapeHtml(w.translation || '')}</div>
-      </div>
-      <div class="word-item-right">
-        <span class="mastery-badge mastery-${w.mastery || 0}">${masteryLabels[w.mastery || 0]}</span>
-        <button class="btn-delete-word" data-id="${w.id}" title="删除">×</button>
-      </div>
-    </div>
-  `).join('');
-
-  container.querySelectorAll('.btn-delete-word').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      if (!confirm('确定要删除这个单词吗？')) return;
-      const resp = await chrome.runtime.sendMessage({ type: 'DELETE_WORD', id });
-      if (resp.ok) loadWordLibrary();
-      else showToast('删除失败');
-    });
-  });
-
-  container.querySelectorAll('.word-item').forEach(item => {
-    item.addEventListener('click', () => {
-      const word = words[item.dataset.index];
-      speak(word.word);
-    });
-  });
 }
 
 document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
@@ -323,9 +284,6 @@ async function startPractice() {
     if (!response.ok || response.data.length === 0) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');
-      if (response.rlsWarning) {
-        empty.innerHTML = '<p>⚠️ 单词已保存但无法读取，请检查 Supabase RLS 策略（见设置说明）</p>';
-      }
       return;
     }
 
@@ -346,55 +304,9 @@ async function startPractice() {
   }
 }
 
-function applyFlashcardMode(words, mode) {
-  let result = [...words];
-  switch (mode) {
-    case 'shuffle':
-      for (let i = result.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [result[i], result[j]] = [result[j], result[i]];
-      }
-      break;
-    case 'recent':
-      result.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      result = result.slice(0, 30);
-      break;
-    case 'high-freq':
-      result.sort((a, b) => (a.freq_rank || 10) - (b.freq_rank || 10));
-      break;
-    case 'difficult':
-      result = result.filter(w => (w.mastery || 0) < 2);
-      break;
-  }
-  return result;
-}
-
 function renderCard() {
-  const card = flashcards[cardIndex];
-  document.getElementById('card-current').textContent = cardIndex + 1;
-  document.getElementById('card-total').textContent = flashcards.length;
-  document.getElementById('card-word').textContent = card.word;
-  document.getElementById('card-phonetic').textContent = card.phonetic || '';
-  document.getElementById('card-pos').textContent = card.pos || '';
-  document.getElementById('card-translation').textContent = card.translation || '';
-  document.getElementById('card-meaning').textContent = card.meaning_en || '';
-
-  const examplesEl = document.getElementById('card-examples');
-  if (card.examples && card.examples.length > 0) {
-    examplesEl.innerHTML = card.examples.map(ex => `
-      <div class="example-en">${escapeHtml(ex.en)}</div>
-      <div class="example-zh">${escapeHtml(ex.zh)}</div>
-    `).join('');
-  } else {
-    examplesEl.innerHTML = '';
-  }
-
-  const flashcardEl = document.getElementById('flashcard');
-  flashcardEl.classList.remove('flipped');
+  renderFlashcard(flashcards[cardIndex], cardIndex, flashcards.length);
   isFlipped = false;
-
-  // Auto-pronounce on new card
-  speak(card.word);
 }
 
 document.getElementById('flashcard').addEventListener('click', (e) => {
@@ -475,8 +387,7 @@ document.getElementById('btn-fullscreen').addEventListener('click', () => {
 // ============================================================
 let grammarExercises = [];
 let grammarIndex = 0;
-let grammarCorrect = 0;
-let grammarAnswered = 0;
+const grammarSession = createGrammarSession(document.getElementById('grammar-stats'));
 
 document.getElementById('btn-generate-grammar').addEventListener('click', generateGrammar);
 
@@ -490,7 +401,7 @@ async function generateGrammar() {
   area.innerHTML = '<div class="loading">AI 正在出题</div>';
   document.getElementById('grammar-point').classList.add('hidden');
   document.getElementById('grammar-nav').classList.add('hidden');
-  document.getElementById('grammar-stats').classList.add('hidden');
+  grammarSession.reset();
 
   try {
     const response = await chrome.runtime.sendMessage({
@@ -499,15 +410,13 @@ async function generateGrammar() {
     });
 
     if (!response.ok) {
-      area.innerHTML = `<div class="empty-state">${response.error}</div>`;
+      area.innerHTML = `<div class="empty-state">${escapeHtml(response.error)}</div>`;
       return;
     }
 
     const data = response.data;
     grammarExercises = data.exercises || [];
     grammarIndex = 0;
-    grammarCorrect = 0;
-    grammarAnswered = 0;
 
     // Show grammar point
     if (data.grammar_point) {
@@ -526,7 +435,7 @@ async function generateGrammar() {
       area.innerHTML = '<div class="empty-state">未能生成练习题，请重试</div>';
     }
   } catch (e) {
-    area.innerHTML = `<div class="empty-state">生成失败：${e.message}</div>`;
+    area.innerHTML = `<div class="empty-state">生成失败：${escapeHtml(e.message)}</div>`;
   } finally {
     btn.disabled = false;
     btn.textContent = '生成练习';
@@ -541,148 +450,8 @@ function renderGrammarExercise() {
   document.getElementById('grammar-progress').textContent =
     `${grammarIndex + 1} / ${grammarExercises.length}`;
 
-  const typeLabels = { fill: '填空', correct: '改错', compose: '造句' };
-  const badgeClass = { fill: 'badge-fill', correct: 'badge-correct', compose: 'badge-compose' };
-
-  let html = `<div class="grammar-card">
-    <div class="grammar-card-header">
-      <span class="grammar-type-badge ${badgeClass[ex.type] || 'badge-fill'}">${typeLabels[ex.type] || ex.type}</span>
-    </div>`;
-
-  if (ex.type === 'fill') {
-    html += `<div class="grammar-question">${escapeHtml(ex.question)}</div>
-      <div class="grammar-options" id="grammar-options">
-        ${(ex.options || []).map((opt, i) =>
-          `<button class="option-btn" data-answer="${escapeHtml(opt)}">${escapeHtml(opt)}</button>`
-        ).join('')}
-      </div>
-      <div class="grammar-explanation hidden" id="grammar-explain"></div>`;
-  } else if (ex.type === 'correct') {
-    html += `<div class="grammar-question">找出并改正以下句子中的语法错误：</div>
-      <div class="grammar-question" style="font-style:italic;color:#c62828;">${escapeHtml(ex.error_sentence)}</div>
-      <button class="btn-secondary btn-sm" id="btn-show-correction">显示答案</button>
-      <div class="grammar-explanation hidden" id="grammar-explain"></div>`;
-  } else if (ex.type === 'compose') {
-    html += `<div class="grammar-question">${escapeHtml(ex.prompt_cn)}</div>
-      ${ex.grammar_hint ? `<div style="font-size:12px;color:#888;margin-bottom:8px;">提示：${escapeHtml(ex.grammar_hint)}</div>` : ''}
-      ${ex.key_word ? `<div style="font-size:12px;color:#4A90D9;margin-bottom:8px;">必须使用单词：<strong>${escapeHtml(ex.key_word)}</strong></div>` : ''}
-      <textarea class="grammar-input" id="compose-input" placeholder="在此输入你的英文句子..."></textarea>
-      <div class="grammar-submit-row">
-        <button class="btn-primary btn-sm" id="btn-show-sample">查看参考答案</button>
-        <button class="btn-secondary btn-sm" id="btn-ai-judge">AI 评分</button>
-      </div>
-      <div class="grammar-explanation hidden" id="grammar-explain"></div>`;
-  }
-
-  html += '</div>';
-  area.innerHTML = html;
-
-  // Bind events
-  if (ex.type === 'fill') {
-    area.querySelectorAll('.option-btn').forEach(btn => {
-      btn.addEventListener('click', () => handleFillAnswer(btn, ex));
-    });
-  } else if (ex.type === 'correct') {
-    document.getElementById('btn-show-correction')?.addEventListener('click', () => {
-      showCorrectionAnswer(ex);
-    });
-  } else if (ex.type === 'compose') {
-    document.getElementById('btn-show-sample')?.addEventListener('click', () => {
-      showComposeAnswer(ex);
-    });
-    document.getElementById('btn-ai-judge')?.addEventListener('click', () => {
-      judgeCompose(ex);
-    });
-  }
-}
-
-function handleFillAnswer(btn, ex) {
-  const selected = btn.dataset.answer;
-  const isCorrect = selected === ex.answer;
-  const buttons = document.querySelectorAll('#grammar-options .option-btn');
-
-  buttons.forEach(b => {
-    b.disabled = true;
-    if (b.dataset.answer === ex.answer) b.classList.add('correct');
-    if (b === btn && !isCorrect) b.classList.add('wrong');
-  });
-
-  grammarAnswered++;
-  if (isCorrect) grammarCorrect++;
-
-  const explainEl = document.getElementById('grammar-explain');
-  explainEl.innerHTML = `${isCorrect ? '✓ 正确！' : '✗ 错误'}<br>${escapeHtml(ex.explanation || '')}`;
-  explainEl.classList.remove('hidden');
-
-  updateGrammarStats();
-}
-
-function showCorrectionAnswer(ex) {
-  const explainEl = document.getElementById('grammar-explain');
-  grammarAnswered++;
-  explainEl.innerHTML = `<div class="correct-answer">正确：${escapeHtml(ex.corrected)}</div>
-    <div style="margin-top:6px;">${escapeHtml(ex.explanation || '')}</div>`;
-  explainEl.classList.remove('hidden');
-  document.getElementById('btn-show-correction').disabled = true;
-  updateGrammarStats();
-}
-
-function showComposeAnswer(ex) {
-  const explainEl = document.getElementById('grammar-explain');
-  grammarAnswered++;
-  explainEl.innerHTML = `<div class="correct-answer">参考答案：${escapeHtml(ex.sample_answer)}</div>
-    <div style="margin-top:6px;">${escapeHtml(ex.explanation || '')}</div>`;
-  explainEl.classList.remove('hidden');
-  updateGrammarStats();
-}
-
-async function judgeCompose(ex) {
-  const input = document.getElementById('compose-input').value.trim();
-  if (!input) { showToast('请先输入句子'); return; }
-
-  const btn = document.getElementById('btn-ai-judge');
-  btn.disabled = true;
-  btn.textContent = '评分中...';
-
-  try {
-    const requirement = `${ex.prompt_cn}${ex.grammar_hint ? ' (' + ex.grammar_hint + ')' : ''}${ex.key_word ? ' 使用单词: ' + ex.key_word : ''}`;
-    const response = await chrome.runtime.sendMessage({
-      type: 'JUDGE_SENTENCE',
-      sentence: input,
-      requirement
-    });
-
-    if (response.ok) {
-      const r = response.data;
-      grammarAnswered++;
-      if (r.correct) grammarCorrect++;
-
-      const explainEl = document.getElementById('grammar-explain');
-      explainEl.innerHTML = `
-        <div class="grammar-feedback ${r.correct ? 'good' : 'bad'}">
-          <strong>${r.correct ? '✓ 正确' : '✗ 需要改进'} (${r.score}/5)</strong><br>
-          ${escapeHtml(r.feedback)}
-        </div>
-        <div style="margin-top:6px;font-size:12px;color:#555;">${escapeHtml(r.suggestion)}</div>
-        <div style="margin-top:6px;" class="correct-answer">参考答案：${escapeHtml(ex.sample_answer)}</div>`;
-      explainEl.classList.remove('hidden');
-      updateGrammarStats();
-    }
-  } catch (e) {
-    showToast('评分失败：' + e.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'AI 评分';
-  }
-}
-
-function updateGrammarStats() {
-  if (grammarAnswered > 0) {
-    const statsEl = document.getElementById('grammar-stats');
-    statsEl.innerHTML = `<div class="score">${grammarCorrect}/${grammarAnswered}</div>
-      <div class="score-label">正确率 ${Math.round(grammarCorrect / grammarAnswered * 100)}%</div>`;
-    statsEl.classList.remove('hidden');
-  }
+  area.innerHTML = renderGrammarCardHtml(ex, grammarIndex);
+  bindGrammarCard(area, ex, grammarIndex, grammarSession, showToast);
 }
 
 document.getElementById('btn-grammar-prev').addEventListener('click', () => {
@@ -707,8 +476,12 @@ document.getElementById('btn-export-csv').addEventListener('click', async () => 
       return;
     }
 
-    const headers = ['word', 'phonetic', 'pos', 'translation', 'meaning_en', 'freq_rank', 'mastery', 'created_at'];
-    const rows = response.data.map(w => headers.map(h => `"${String(w[h] || '').replace(/"/g, '""')}"`).join(','));
+    const headers = ['word', 'phonetic', 'pos', 'translation', 'meaning_en', 'freq_rank', 'mastery', 'examples', 'context', 'created_at'];
+    const rows = response.data.map(w => headers.map(h => {
+      let v = w[h];
+      if (h === 'examples') v = v ? JSON.stringify(v) : '';
+      return `"${String(v ?? '').replace(/"/g, '""')}"`;
+    }).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -823,12 +596,6 @@ document.getElementById('btn-clear-library').addEventListener('click', async () 
 // ============================================================
 // Utilities
 // ============================================================
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}
-
 function showToast(msg) {
   const existing = document.querySelector('.toast');
   if (existing) existing.remove();

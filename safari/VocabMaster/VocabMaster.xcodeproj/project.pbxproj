@@ -23,11 +23,9 @@
 		737619D72F7B9FD100B2B5F0 /* practice.css in Resources */ = {isa = PBXBuildFile; fileRef = 737619CC2F7B9FD100B2B5F0 /* practice.css */; };
 		737619D82F7B9FD100B2B5F0 /* content in Resources */ = {isa = PBXBuildFile; fileRef = 737619CD2F7B9FD100B2B5F0 /* content */; };
 		737619D92F7B9FD100B2B5F0 /* practice.html in Resources */ = {isa = PBXBuildFile; fileRef = 737619CE2F7B9FD100B2B5F0 /* practice.html */; };
-		737619DA2F7B9FD100B2B5F0 /* safari in Resources */ = {isa = PBXBuildFile; fileRef = 737619CF2F7B9FD100B2B5F0 /* safari */; };
 		737619DB2F7B9FD100B2B5F0 /* icons in Resources */ = {isa = PBXBuildFile; fileRef = 737619D02F7B9FD100B2B5F0 /* icons */; };
 		737619DC2F7B9FD100B2B5F0 /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 737619D12F7B9FD100B2B5F0 /* manifest.json */; };
 		737619DD2F7B9FD100B2B5F0 /* lib in Resources */ = {isa = PBXBuildFile; fileRef = 737619D22F7B9FD100B2B5F0 /* lib */; };
-		737619DE2F7B9FD100B2B5F0 /* CLAUDE.md in Resources */ = {isa = PBXBuildFile; fileRef = 737619D32F7B9FD100B2B5F0 /* CLAUDE.md */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,11 +72,9 @@
 		737619CC2F7B9FD100B2B5F0 /* practice.css */ = {isa = PBXFileReference; lastKnownFileType = text.css; name = practice.css; path = ../../../practice.css; sourceTree = "<group>"; };
 		737619CD2F7B9FD100B2B5F0 /* content */ = {isa = PBXFileReference; lastKnownFileType = folder; name = content; path = ../../../content; sourceTree = "<group>"; };
 		737619CE2F7B9FD100B2B5F0 /* practice.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = practice.html; path = ../../../practice.html; sourceTree = "<group>"; };
-		737619CF2F7B9FD100B2B5F0 /* safari */ = {isa = PBXFileReference; lastKnownFileType = folder; name = safari; path = ../..; sourceTree = "<group>"; };
 		737619D02F7B9FD100B2B5F0 /* icons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = icons; path = ../../../icons; sourceTree = "<group>"; };
 		737619D12F7B9FD100B2B5F0 /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = manifest.json; path = ../../../manifest.json; sourceTree = "<group>"; };
 		737619D22F7B9FD100B2B5F0 /* lib */ = {isa = PBXFileReference; lastKnownFileType = folder; name = lib; path = ../../../lib; sourceTree = "<group>"; };
-		737619D32F7B9FD100B2B5F0 /* CLAUDE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = CLAUDE.md; path = ../../../CLAUDE.md; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -160,11 +156,9 @@
 				737619CC2F7B9FD100B2B5F0 /* practice.css */,
 				737619CD2F7B9FD100B2B5F0 /* content */,
 				737619CE2F7B9FD100B2B5F0 /* practice.html */,
-				737619CF2F7B9FD100B2B5F0 /* safari */,
 				737619D02F7B9FD100B2B5F0 /* icons */,
 				737619D12F7B9FD100B2B5F0 /* manifest.json */,
 				737619D22F7B9FD100B2B5F0 /* lib */,
-				737619D32F7B9FD100B2B5F0 /* CLAUDE.md */,
 			);
 			name = Resources;
 			path = "VocabMaster Extension";
@@ -273,13 +267,11 @@
 				737619DB2F7B9FD100B2B5F0 /* icons in Resources */,
 				737619D42F7B9FD100B2B5F0 /* background in Resources */,
 				737619D72F7B9FD100B2B5F0 /* practice.css in Resources */,
-				737619DE2F7B9FD100B2B5F0 /* CLAUDE.md in Resources */,
 				737619DC2F7B9FD100B2B5F0 /* manifest.json in Resources */,
 				737619D52F7B9FD100B2B5F0 /* popup in Resources */,
 				737619DD2F7B9FD100B2B5F0 /* lib in Resources */,
 				737619D82F7B9FD100B2B5F0 /* content in Resources */,
 				737619D92F7B9FD100B2B5F0 /* practice.html in Resources */,
-				737619DA2F7B9FD100B2B5F0 /* safari in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -474,7 +466,7 @@
 					"-framework",
 					SafariServices,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.vocabmaster.app.Extension;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vocabmaster.VocabMaster.Extension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -508,7 +500,7 @@
 					"-framework",
 					SafariServices,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.vocabmaster.app.Extension;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vocabmaster.VocabMaster.Extension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

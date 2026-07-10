@@ -639,7 +639,17 @@ body {
   transition: border-color 0.2s;
 }
 
-.settings-form input:focus {
+.settings-form select {
+  padding: 10px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #fff;
+  transition: border-color 0.2s;
+}
+
+.settings-form input:focus,
+.settings-form select:focus {
   outline: none;
   border-color: #4A90D9;
 }

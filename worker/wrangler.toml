@@ -1,0 +1,10 @@
+name = "vocabmaster-api"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+
+# Auth token: set with `npx wrangler secret put API_TOKEN` (never commit it)
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vocabmaster"
+database_id = "affe71ab-6fcb-47a6-a634-8f33358b952e"
