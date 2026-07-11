@@ -5,6 +5,7 @@ import {
 } from './lib/ui-shared.js';
 import { computeNextReview } from './lib/srs.js';
 import { buildChoiceQuestion, checkSpelling, quizzable } from './lib/quiz.js';
+import { bestScore } from './lib/pronunciation.js';
 import { getConfig } from './lib/storage.js';
 
 // ============================================================
@@ -17,9 +18,11 @@ document.querySelectorAll('.tab').forEach(tab => {
     tab.classList.add('active');
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
 
+    stopPronRec(); // leaving a tab shouldn't leave the mic listening
     if (tab.dataset.tab === 'library') loadWordLibrary();
     if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
+    if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
@@ -31,6 +34,7 @@ function refreshAllTagOptions(words) {
   refreshTagOptions(document.getElementById('library-filter-tag'), words);
   refreshTagOptions(document.getElementById('flashcard-tag'), words);
   refreshTagOptions(document.getElementById('quiz-tag'), words);
+  refreshTagOptions(document.getElementById('pronounce-tag'), words);
 }
 async function ensureTagOptions() {
   if (tagOptionsLoaded) return;
@@ -524,6 +528,188 @@ async function renderStats() {
       </div>`;
   } catch (e) {
     el.innerHTML = `<div class="empty-state">无法加载统计：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// ============================================================
+// Pronunciation practice (speech recognition + scoring)
+// ============================================================
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let pronQueue = [];
+let pronIndex = 0;
+let pronRec = null;        // active recognition instance
+let pronDone = false;      // current item already scored (pass OR fail)
+let pronPersisted = false; // current item already sent to SRS (guards double-review)
+
+// Review the current word once at most, then advance.
+function reviewCurrentPron() {
+  const w = pronQueue[pronIndex];
+  if (w && !pronPersisted) { persistReview(w, 'good'); pronPersisted = true; }
+  nextPron();
+}
+
+document.getElementById('btn-start-pronounce').addEventListener('click', startPronounce);
+document.getElementById('btn-pron-play').addEventListener('click', () => {
+  const w = pronQueue[pronIndex]; if (w) speak(w.word);
+});
+document.getElementById('btn-pron-record').addEventListener('click', recordPron);
+document.getElementById('btn-pron-next').addEventListener('click', nextPron);
+document.getElementById('btn-pron-mastered').addEventListener('click', reviewCurrentPron);
+document.getElementById('btn-pron-yes').addEventListener('click', reviewCurrentPron);
+document.getElementById('btn-pron-no').addEventListener('click', nextPron);
+
+async function startPronounce() {
+  stopPronRec(); // abort any in-flight recognition before (re)starting a round
+  const scope = document.getElementById('pronounce-scope').value;
+  const tag = document.getElementById('pronounce-tag').value;
+  const area = document.getElementById('pronounce-area');
+  const empty = document.getElementById('pronounce-empty');
+
+  const options = scope === 'due'
+    ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
+    : { sort: 'created_at.desc', limit: 500 };
+  if (tag) options.tag = tag;
+
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
+    if (!resp.ok) throw new Error(resp.error || '加载失败');
+    let words = resp.data.filter(w => w.word);
+    if (scope === 'due') words = words.slice(0, await dailyLimit());
+    if (!words.length) {
+      area.classList.add('hidden');
+      empty.classList.remove('hidden');
+      empty.innerHTML = scope === 'due'
+        ? '<p>今天没有到期需要练习的单词 🎉</p>'
+        : '<p>词库为空，先添加一些单词</p>';
+      return;
+    }
+    pronQueue = words;
+    pronIndex = 0;
+    area.classList.remove('hidden');
+    empty.classList.add('hidden');
+    renderPron();
+  } catch (e) {
+    document.getElementById('pronounce-empty').classList.remove('hidden');
+    document.getElementById('pronounce-empty').innerHTML = `<p>无法加载单词：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+function renderPron() {
+  stopPronRec();
+  pronDone = false;
+  pronPersisted = false;
+  const w = pronQueue[pronIndex];
+  document.getElementById('pron-current').textContent = pronIndex + 1;
+  document.getElementById('pron-total').textContent = pronQueue.length;
+  document.getElementById('pron-word').textContent = w.word;
+  document.getElementById('pron-phon').textContent = w.phonetic || '';
+  document.getElementById('pron-feedback').classList.add('hidden');
+  document.getElementById('pron-next-row').classList.add('hidden');
+  document.getElementById('btn-pron-mastered').classList.remove('hidden'); // shown for fail; hidden on pass in finishPron
+
+  const recordBtn = document.getElementById('btn-pron-record');
+  const selfrate = document.getElementById('pron-selfrate');
+  if (SpeechRec) {
+    recordBtn.classList.remove('hidden');
+    recordBtn.disabled = false;
+    recordBtn.textContent = '🎤 点击朗读';
+    selfrate.classList.add('hidden');
+  } else {
+    // graceful degradation: no speech recognition → listen & self-rate
+    recordBtn.classList.add('hidden');
+    selfrate.classList.remove('hidden');
+  }
+  speak(w.word); // play the target once
+}
+
+function recordPron() {
+  if (!SpeechRec || pronDone) return;
+  const w = pronQueue[pronIndex];
+  const btn = document.getElementById('btn-pron-record');
+  stopPronRec();
+
+  const rec = new SpeechRec();
+  pronRec = rec;
+  rec.lang = 'en-US';
+  rec.interimResults = false;
+  rec.maxAlternatives = 3;
+  btn.disabled = true;
+  btn.textContent = '🎤 聆听中…';
+  let got = false;
+
+  rec.onresult = (e) => {
+    got = true;
+    const alts = [...e.results[0]].map(r => r.transcript);
+    finishPron(w, bestScore(alts, w.word));
+  };
+  rec.onerror = (e) => {
+    const msg = {
+      'not-allowed': '麦克风被拒绝，请在浏览器允许麦克风权限',
+      'service-not-allowed': '麦克风被拒绝，请在浏览器允许麦克风权限',
+      'no-speech': '没听清，请再试一次',
+      'network': '语音识别需要联网',
+      'audio-capture': '未检测到麦克风'
+    }[e.error] || '识别失败，请重试';
+    showPronMsg(msg);
+    btn.disabled = false;
+    btn.textContent = '🎤 重试';
+  };
+  rec.onend = () => {
+    pronRec = null;
+    if (!got && !pronDone && btn.textContent === '🎤 聆听中…') {
+      btn.disabled = false;
+      btn.textContent = '🎤 点击朗读';
+    }
+  };
+  try { rec.start(); } catch { btn.disabled = false; btn.textContent = '🎤 点击朗读'; }
+}
+
+function stopPronRec() {
+  if (pronRec) {
+    try { pronRec.abort(); } catch {}
+    pronRec = null;
+  }
+}
+
+function finishPron(w, result) {
+  if (pronDone) return;
+  pronDone = true;
+  // pass → schedule as reviewed; wrong → no SRS change (don't penalize mic/accent)
+  if (result.pass) { persistReview(w, 'good'); pronPersisted = true; }
+  const pct = Math.round(result.ratio * 100);
+  const fb = document.getElementById('pron-feedback');
+  fb.className = 'pronounce-feedback ' + (result.pass ? 'good' : 'bad');
+  fb.innerHTML = `
+    <div class="pron-verdict">${result.pass ? '✓ 发音不错' : '✗ 再试试'}（相似度 ${pct}%）</div>
+    <div class="pron-heard">你说的：${escapeHtml(result.transcript || '（未识别）')}</div>
+    <div class="pron-target">目标：<strong>${escapeHtml(w.word)}</strong></div>`;
+  fb.classList.remove('hidden');
+  // A pass is already scheduled — 标记已掌握 only makes sense on a fail.
+  document.getElementById('btn-pron-mastered').classList.toggle('hidden', result.pass);
+  document.getElementById('pron-next-row').classList.remove('hidden');
+  const btn = document.getElementById('btn-pron-record');
+  btn.disabled = true;
+  btn.textContent = '🎤 点击朗读';
+}
+
+function showPronMsg(msg) {
+  const fb = document.getElementById('pron-feedback');
+  fb.className = 'pronounce-feedback';
+  fb.textContent = msg;
+  fb.classList.remove('hidden');
+}
+
+function nextPron() {
+  stopPronRec();
+  if (pronIndex < pronQueue.length - 1) {
+    pronIndex++;
+    renderPron();
+  } else {
+    document.getElementById('pronounce-area').classList.add('hidden');
+    const empty = document.getElementById('pronounce-empty');
+    empty.classList.remove('hidden');
+    empty.innerHTML = '<p>本轮发音练习完成 🎉</p>';
+    updateDueCount();
   }
 }
 

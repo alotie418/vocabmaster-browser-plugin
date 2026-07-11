@@ -51,9 +51,18 @@ to those fields). Tags organize words into decks: `GET /words?tag=` filters (del
 and the library / flashcard / quiz each have a tag `<select>` (populated by
 `refreshTagOptions`) that passes `options.tag` through to the Worker.
 
-Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 语法 / 数据.
+Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 发音 / 语法 / 数据.
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写. Pure question
   generation in `lib/quiz.js`; auto-grades (correct→good, wrong→again) via `UPDATE_REVIEW`.
+- **发音 (pronounce)**: spoken production. `webkitSpeechRecognition` (en-US, 3 alternatives)
+  hears the user read the target word; `lib/pronunciation.js` (pure/testable: Levenshtein
+  `similarity`/`scorePronunciation`/`bestScore`, reusing `normalizeSpelling` from quiz.js)
+  scores the transcript vs. target at a lenient ≥0.8 ratio. Pass → `persistReview(word,'good')`;
+  **wrong is NOT auto-`again`** (don't penalize mic/accent) — a manual 标记已掌握 gives credit,
+  guarded by a `pronPersisted` flag so a passed word can't be double-reviewed. Graceful
+  degradation when `SpeechRecognition` is absent (e.g. Safari): hide 录音, show a listen &
+  self-rate (读对了 / 不会) flow. The mic is aborted (`stopPronRec`) on tab switch, round
+  (re)start, and advance. Only in `practice.html` (an extension page can prompt for mic).
 - **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution.
 - **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats` (day/count/streak);
   a `chrome.alarms` tick + save/review/clear refresh the toolbar badge with today's due count
