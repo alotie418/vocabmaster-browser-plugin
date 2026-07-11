@@ -45,8 +45,11 @@ word list for on-page highlighting). Responses are `{ ok, data?/error? }`. Long 
 broadcast `IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
 
 The library list (`renderWordList` in `lib/ui-shared.js`) opens a detail+edit modal on row
-click (`openWordDetail`): view full fields, edit translation/meaning_en/pos/examples and a
-free-text personal `note`, saved via `UPDATE_WORD`.
+click (`openWordDetail`): view full fields, edit translation/meaning_en/pos/examples, a
+free-text personal `note`, and `tags` (chip editor), saved via `UPDATE_WORD` (whitelisted
+to those fields). Tags organize words into decks: `GET /words?tag=` filters (delimiter-LIKE),
+and the library / flashcard / quiz each have a tag `<select>` (populated by
+`refreshTagOptions`) that passes `options.tag` through to the Worker.
 
 Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 语法 / 数据.
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写. Pure question
@@ -154,8 +157,10 @@ CREATE TABLE vocab (
   last_reviewed TEXT,
   notes TEXT,                   -- JSON { synonyms:[], root, mnemonic }; the Worker
                                 -- packs these on write and unpacks to top-level on read
-  note TEXT                     -- free-text personal note (flat, PATCH-only; kept
+  note TEXT,                    -- free-text personal note (flat, PATCH-only; kept
                                 -- separate from `notes` so packNotes can't clobber it)
+  tags TEXT                     -- decks: delimiter-wrapped '|work|toefl|' (normalizeTags);
+                                -- the API speaks arrays (rowToWord splits on '|')
 );
 CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
 CREATE INDEX idx_vocab_due ON vocab(user_id, due_date);
@@ -174,9 +179,10 @@ violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE
 `GET /health`. Deploy with `npx wrangler deploy` from `worker/`; set the token with
 `npx wrangler secret put API_TOKEN`.
 
-Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference),
-`scripts/migrate-add-srs.sql` (SRS columns), and `scripts/migrate-add-notes.sql` (enrichment
-`notes` column). The two SQL migrations are already applied to production.
+Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference)
+plus SQL column adds `migrate-add-srs.sql` (SRS), `migrate-add-notes.sql` (enrichment `notes`),
+`migrate-add-note.sql` (personal `note`), `migrate-add-tags.sql` (`tags`). All the SQL
+migrations are already applied to production.
 
 ## Safari (safari/VocabMaster)
 

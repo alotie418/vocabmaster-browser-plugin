@@ -1,6 +1,6 @@
 import { getConfig, saveConfig } from '../lib/storage.js';
 import {
-  escapeHtml, enrichmentHtml, examplesHtml, renderWordList,
+  escapeHtml, enrichmentHtml, examplesHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard
 } from '../lib/ui-shared.js';
@@ -17,7 +17,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     chrome.storage.local.set({ lastTab: tab.dataset.tab });
 
     if (tab.dataset.tab === 'library') loadWordLibrary();
-    if (tab.dataset.tab === 'flashcard') updateDueCount();
+    if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
   });
 });
 
@@ -181,19 +181,23 @@ async function loadWordLibrary() {
 
   const posFilter = document.getElementById('library-filter-pos').value;
   const freqFilter = document.getElementById('library-filter-freq').value;
+  const tagFilter = document.getElementById('library-filter-tag').value;
 
   try {
     const options = { sort, search };
     if (posFilter) options.posFilter = posFilter;
     if (freqFilter) options.freqFilter = freqFilter;
+    if (tagFilter) options.tag = tagFilter;
     const response = await chrome.runtime.sendMessage({
       type: 'GET_WORDS',
       options
     });
     if (response.ok) {
       libraryWords = response.data;
-      renderWordList(libraryWords, listEl, { onChanged: loadWordLibrary, notify: showToast });
+      renderWordList(libraryWords, listEl, { onChanged: afterLibraryChange, notify: showToast });
       statusEl.textContent = `共 ${response.total || libraryWords.length} 个单词`;
+      // An unfiltered load holds the full set → refresh every tag dropdown from it
+      if (!tagFilter && !posFilter && !freqFilter && !search) refreshAllTagOptions(libraryWords);
 
       // Check for incomplete words and show enrich bar
       const enrichBar = document.getElementById('enrich-bar');
@@ -216,6 +220,30 @@ async function loadWordLibrary() {
 document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
 document.getElementById('library-filter-pos').addEventListener('change', loadWordLibrary);
 document.getElementById('library-filter-freq').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-tag').addEventListener('change', loadWordLibrary);
+
+// Populate all tag <select>s from a full word set
+let tagOptionsLoaded = false;
+function refreshAllTagOptions(words) {
+  tagOptionsLoaded = true;
+  refreshTagOptions(document.getElementById('library-filter-tag'), words);
+  refreshTagOptions(document.getElementById('flashcard-tag'), words);
+}
+// Lazily fetch the full set once to fill tag dropdowns if the library tab wasn't opened
+async function ensureTagOptions() {
+  if (tagOptionsLoaded) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } });
+    if (resp.ok) refreshAllTagOptions(resp.data);
+  } catch {}
+}
+// After an edit/delete (which can add/remove a tag), reload the list and rebuild the tag
+// dropdowns from an unfiltered set even if a filter is currently active.
+async function afterLibraryChange() {
+  tagOptionsLoaded = false;
+  await loadWordLibrary();  // refreshes tags itself when unfiltered
+  ensureTagOptions();       // otherwise rebuilds from an unfiltered fetch
+}
 
 // Enrich incomplete words
 document.getElementById('btn-enrich').addEventListener('click', async () => {
@@ -272,6 +300,7 @@ document.getElementById('btn-start-practice').addEventListener('click', startPra
 
 async function startPractice() {
   const mode = document.getElementById('flashcard-mode').value;
+  const tag = document.getElementById('flashcard-tag').value;
   const area = document.getElementById('flashcard-area');
   const empty = document.getElementById('flashcard-empty');
 
@@ -279,6 +308,7 @@ async function startPractice() {
   const options = mode === 'due'
     ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
     : { sort: 'created_at.desc', limit: 500 };
+  if (tag) options.tag = tag; // Worker filters by tag for every mode
 
   try {
     const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
@@ -426,10 +456,11 @@ document.getElementById('btn-export-csv').addEventListener('click', async () => 
       return;
     }
 
-    const headers = ['word', 'phonetic', 'pos', 'translation', 'meaning_en', 'freq_rank', 'mastery', 'examples', 'context', 'created_at'];
+    const headers = ['word', 'phonetic', 'pos', 'translation', 'meaning_en', 'freq_rank', 'mastery', 'examples', 'tags', 'context', 'created_at'];
     const rows = response.data.map(w => headers.map(h => {
       let v = w[h];
       if (h === 'examples') v = v ? JSON.stringify(v) : '';
+      else if (h === 'tags') v = Array.isArray(v) ? v.join(',') : '';
       return `"${String(v ?? '').replace(/"/g, '""')}"`;
     }).join(','));
     const csv = [headers.join(','), ...rows].join('\n');

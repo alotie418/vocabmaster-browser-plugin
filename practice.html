@@ -45,6 +45,9 @@
           <option value="medium">中频 (4-6)</option>
           <option value="low">低频 (7+)</option>
         </select>
+        <select id="library-filter-tag">
+          <option value="">全部标签</option>
+        </select>
         <button id="btn-import-csv" class="btn-secondary btn-sm">导入 CSV</button>
         <input type="file" id="csv-file-input" accept=".csv" style="display:none;">
       </div>
@@ -63,6 +66,9 @@
           <option value="recent">最近添加</option>
           <option value="high-freq">高频词优先</option>
           <option value="difficult">困难词</option>
+        </select>
+        <select id="flashcard-tag">
+          <option value="">全部标签</option>
         </select>
         <button id="btn-start-practice" class="btn-primary btn-sm">开始练习</button>
       </div>
@@ -118,6 +124,9 @@
         <select id="quiz-scope">
           <option value="due">今日到期</option>
           <option value="all">全部</option>
+        </select>
+        <select id="quiz-tag">
+          <option value="">全部标签</option>
         </select>
         <button id="btn-start-quiz" class="btn-primary btn-sm">开始测验</button>
       </div>

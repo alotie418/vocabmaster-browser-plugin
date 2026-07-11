@@ -1,5 +1,5 @@
 import {
-  escapeHtml, renderWordList,
+  escapeHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard
 } from './lib/ui-shared.js';
@@ -18,10 +18,33 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
 
     if (tab.dataset.tab === 'library') loadWordLibrary();
-    if (tab.dataset.tab === 'flashcard') updateDueCount();
+    if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
+    if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
+
+// Populate all tag <select>s from a full word set
+let tagOptionsLoaded = false;
+function refreshAllTagOptions(words) {
+  tagOptionsLoaded = true;
+  refreshTagOptions(document.getElementById('library-filter-tag'), words);
+  refreshTagOptions(document.getElementById('flashcard-tag'), words);
+  refreshTagOptions(document.getElementById('quiz-tag'), words);
+}
+async function ensureTagOptions() {
+  if (tagOptionsLoaded) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } });
+    if (resp.ok) refreshAllTagOptions(resp.data);
+  } catch {}
+}
+// After an edit/delete, reload and rebuild the tag dropdowns from an unfiltered set
+async function afterLibraryChange() {
+  tagOptionsLoaded = false;
+  await loadWordLibrary();
+  ensureTagOptions();
+}
 
 // Persist each review's schedule and surface it to the daily counter/streak
 function persistReview(word, grade) {
@@ -51,19 +74,22 @@ async function loadWordLibrary() {
 
   const posFilter = document.getElementById('library-filter-pos').value;
   const freqFilter = document.getElementById('library-filter-freq').value;
+  const tagFilter = document.getElementById('library-filter-tag').value;
 
   try {
     const options = { sort, search };
     if (posFilter) options.posFilter = posFilter;
     if (freqFilter) options.freqFilter = freqFilter;
+    if (tagFilter) options.tag = tagFilter;
     const response = await chrome.runtime.sendMessage({
       type: 'GET_WORDS',
       options
     });
     if (response.ok) {
       libraryWords = response.data;
-      renderWordList(libraryWords, listEl, { onChanged: loadWordLibrary, notify: msg => alert(msg) });
+      renderWordList(libraryWords, listEl, { onChanged: afterLibraryChange, notify: msg => alert(msg) });
       statusEl.textContent = `共 ${response.total || libraryWords.length} 个单词`;
+      if (!tagFilter && !posFilter && !freqFilter && !search) refreshAllTagOptions(libraryWords);
     } else {
       listEl.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(response.error)}</div>`;
     }
@@ -75,6 +101,7 @@ async function loadWordLibrary() {
 document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
 document.getElementById('library-filter-pos').addEventListener('change', loadWordLibrary);
 document.getElementById('library-filter-freq').addEventListener('change', loadWordLibrary);
+document.getElementById('library-filter-tag').addEventListener('change', loadWordLibrary);
 
 let searchTimer;
 document.getElementById('library-search').addEventListener('input', () => {
@@ -163,6 +190,7 @@ document.getElementById('btn-start-practice').addEventListener('click', startPra
 
 async function startPractice() {
   const mode = document.getElementById('flashcard-mode').value;
+  const tag = document.getElementById('flashcard-tag').value;
   const area = document.getElementById('flashcard-area');
   const empty = document.getElementById('flashcard-empty');
 
@@ -170,6 +198,7 @@ async function startPractice() {
   const options = mode === 'due'
     ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
     : { sort: 'created_at.desc', limit: 500 };
+  if (tag) options.tag = tag; // Worker filters by tag for every mode
 
   try {
     const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
@@ -299,15 +328,16 @@ document.getElementById('quiz-spell-input').addEventListener('keydown', (e) => {
 async function startQuiz() {
   const mode = document.getElementById('quiz-mode').value;
   const scope = document.getElementById('quiz-scope').value;
+  const tag = document.getElementById('quiz-tag').value;
   const area = document.getElementById('quiz-area');
   const empty = document.getElementById('quiz-empty');
 
   try {
-    // Always fetch the whole library so distractors draw from all words; the due
+    // Fetch the (tag-scoped) library so distractors draw from the same set; the due
     // subset is derived client-side from each word's due_date.
-    const response = await chrome.runtime.sendMessage({
-      type: 'GET_WORDS', options: { sort: 'created_at.desc', limit: 5000 }
-    });
+    const options = { sort: 'created_at.desc', limit: 5000 };
+    if (tag) options.tag = tag;
+    const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
     if (!response.ok) throw new Error(response.error || '加载失败');
     quizWords = response.data;
 
