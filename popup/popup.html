@@ -67,6 +67,7 @@
   <section id="tab-flashcard" class="tab-panel">
     <div class="flashcard-controls">
       <select id="flashcard-mode">
+        <option value="due">今日到期</option>
         <option value="all">全部</option>
         <option value="shuffle">乱序</option>
         <option value="recent">最近添加</option>
@@ -76,6 +77,7 @@
       <button id="btn-start-practice" class="btn-primary btn-sm">开始练习</button>
       <button id="btn-fullscreen" class="btn-secondary btn-sm" title="在新标签页中打开完整练习页面">全屏练习</button>
     </div>
+    <div id="due-count" class="due-count"></div>
     <div id="flashcard-area" class="flashcard-area hidden">
       <div class="flashcard-progress"><span id="card-current">0</span> / <span id="card-total">0</span></div>
       <div id="flashcard" class="flashcard">
@@ -84,7 +86,7 @@
             <div class="card-word" id="card-word"></div>
             <div class="card-phonetic" id="card-phonetic"></div>
             <button id="btn-card-speak" class="btn-card-speak" title="发音">🔊</button>
-            <div class="card-hint">点击或按空格翻牌 · P 发音</div>
+            <div class="card-hint">点击或空格翻牌 · P 发音 · 1-4 评分</div>
           </div>
           <div class="flashcard-back">
             <div class="card-pos" id="card-pos"></div>
@@ -98,10 +100,11 @@
         <button id="btn-prev" class="btn-nav">← 上一个</button>
         <button id="btn-next" class="btn-nav">下一个 →</button>
       </div>
-      <div class="mastery-buttons">
-        <button class="btn-mastery btn-unknown" data-mastery="0">不会</button>
-        <button class="btn-mastery btn-fuzzy" data-mastery="1">模糊</button>
-        <button class="btn-mastery btn-mastered" data-mastery="2">已掌握</button>
+      <div id="review-buttons" class="review-buttons">
+        <button class="btn-grade btn-again" data-grade="again">忘了<span class="grade-hint"></span></button>
+        <button class="btn-grade btn-hard" data-grade="hard">困难<span class="grade-hint"></span></button>
+        <button class="btn-grade btn-good" data-grade="good">一般<span class="grade-hint"></span></button>
+        <button class="btn-grade btn-easy" data-grade="easy">简单<span class="grade-hint"></span></button>
       </div>
     </div>
     <div id="flashcard-empty" class="empty-state hidden">
