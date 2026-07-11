@@ -162,6 +162,17 @@
           <option value="off">关闭划词翻译</option>
         </select>
       </label>
+      <label>
+        <span>网页生词高亮</span>
+        <select id="set-highlightSaved">
+          <option value="off">关闭</option>
+          <option value="on">在网页中高亮已收藏、未掌握的词</option>
+        </select>
+      </label>
+      <label>
+        <span>每日复习上限（0 = 不限）</span>
+        <input type="number" id="set-dailyReviewLimit" min="0" step="10" placeholder="60">
+      </label>
       <div class="settings-actions">
         <button id="btn-save-settings" class="btn-primary">保存设置</button>
         <button id="btn-test-connection" class="btn-secondary">测试连接</button>

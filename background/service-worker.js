@@ -8,7 +8,7 @@ import {
 } from '../lib/api.js';
 
 // ============================================================
-// Context Menu
+// Context Menu + lifecycle
 // ============================================================
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
@@ -16,7 +16,12 @@ chrome.runtime.onInstalled.addListener(() => {
     title: '添加到 VocabMaster',
     contexts: ['selection']
   });
+  chrome.alarms.create('dueRefresh', { periodInMinutes: 60 });
+  updateBadge();
 });
+
+chrome.runtime.onStartup?.addListener(() => updateBadge());
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dueRefresh') updateBadge(); });
 
 // The target page may have no content script (chrome:// pages, PDFs,
 // tabs opened before install) — swallow the rejection instead of leaking it
@@ -123,7 +128,9 @@ async function handleMessage(message) {
       if (!isConfigured(config)) {
         return { ok: false, error: '请先完成设置' };
       }
-      return await saveWordWithFallback(message.wordData, config);
+      const result = await saveWordWithFallback(message.wordData, config);
+      updateBadge(); // a new word is due immediately
+      return result;
     }
 
     case 'GET_WORDS': {
@@ -148,7 +155,31 @@ async function handleMessage(message) {
         return { ok: false, error: '未配置 Worker API' };
       }
       await dbUpdateWord(message.id, message.fields, config);
+      await recordReview();
+      updateBadge();
       return { ok: true };
+    }
+
+    case 'GET_DAILY_STATS': {
+      const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
+      const today = localDate();
+      const todayCount = dailyStats.day === today ? (dailyStats.count || 0) : 0;
+      let streak = dailyStats.streak || 0;
+      // streak is broken if the last active day was neither today nor yesterday
+      if (dailyStats.day && dailyStats.day !== today && dailyStats.day !== yesterday(today)) streak = 0;
+      return { ok: true, todayCount, streak };
+    }
+
+    case 'GET_VOCAB_SET': {
+      // Light word list for on-page highlighting: not-yet-mastered words only
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '未配置' };
+      }
+      const { data } = await dbGetWords(config, { limit: 5000 });
+      const words = data
+        .filter(w => (w.mastery || 0) < 2 && w.word)
+        .map(w => ({ word: w.word, translation: w.translation || '' }));
+      return { ok: true, words };
     }
 
     case 'DELETE_WORD': {
@@ -254,6 +285,7 @@ async function handleMessage(message) {
         return { ok: false, error: '请先完成设置' };
       }
       await dbDeleteAllWords(config);
+      updateBadge();
       return { ok: true };
     }
 
@@ -334,6 +366,54 @@ async function handleMessage(message) {
 
     default:
       return { ok: false, error: `未知消息类型: ${message.type}` };
+  }
+}
+
+// ============================================================
+// Habit loop: daily review count, streak, and toolbar badge
+// ============================================================
+function localDate(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function yesterday(dateStr) {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() - 1);
+  return localDate(d);
+}
+
+// Bump today's review count and roll the streak on the first review of a new day.
+// Serialized so concurrent reviews can't clobber each other's read-modify-write.
+let reviewLock = Promise.resolve();
+function recordReview() {
+  reviewLock = reviewLock.then(doRecordReview, doRecordReview);
+  return reviewLock;
+}
+async function doRecordReview() {
+  const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
+  const today = localDate();
+  let count = dailyStats.count || 0;
+  let streak = dailyStats.streak || 0;
+  if (dailyStats.day !== today) {
+    streak = dailyStats.day === yesterday(today) ? streak + 1 : 1;
+    count = 0;
+  }
+  count += 1;
+  await chrome.storage.local.set({ dailyStats: { day: today, count, streak } });
+}
+
+// Show the number of words due today on the toolbar icon.
+async function updateBadge() {
+  try {
+    const config = await getConfig();
+    if (!config.apiUrl || !config.apiToken || !config.userName) {
+      chrome.action.setBadgeText({ text: '' });
+      return;
+    }
+    const { total } = await dbGetWords(config, { due: new Date().toISOString(), limit: 1 });
+    chrome.action.setBadgeBackgroundColor({ color: '#4A90D9' });
+    chrome.action.setBadgeText({ text: total > 0 ? (total > 999 ? '999+' : String(total)) : '' });
+  } catch {
+    // network/config issues shouldn't surface on the icon
   }
 }
 
