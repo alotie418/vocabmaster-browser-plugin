@@ -160,6 +160,20 @@ async function handleMessage(message) {
       return { ok: true };
     }
 
+    case 'UPDATE_WORD': {
+      // User edit of word fields. Not a review — must NOT touch dailyStats/badge.
+      // Whitelist to editable fields so an edit can never rewrite SRS scheduling.
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      const ALLOWED = ['translation', 'meaning_en', 'pos', 'note', 'examples'];
+      const fields = {};
+      for (const k of ALLOWED) if (k in (message.fields || {})) fields[k] = message.fields[k];
+      if (Object.keys(fields).length === 0) return { ok: true };
+      await dbUpdateWord(message.id, fields, config);
+      return { ok: true };
+    }
+
     case 'GET_DAILY_STATS': {
       const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
       const today = localDate();
