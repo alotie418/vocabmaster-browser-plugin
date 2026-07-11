@@ -134,12 +134,12 @@
   <section id="tab-settings" class="tab-panel">
     <div class="settings-form">
       <label>
-        <span>Supabase URL</span>
-        <input type="url" id="set-supaUrl" placeholder="https://xxx.supabase.co">
+        <span>Worker API 地址</span>
+        <input type="url" id="set-apiUrl" placeholder="https://vocabmaster-api.xxx.workers.dev">
       </label>
       <label>
-        <span>Supabase Key</span>
-        <input type="text" id="set-supaKey" placeholder="eyJ...">
+        <span>API Token</span>
+        <input type="text" id="set-apiToken" placeholder="部署 Worker 时设置的令牌">
       </label>
       <label>
         <span>Gemini API Key</span>
@@ -148,6 +148,14 @@
       <label>
         <span>用户名</span>
         <input type="text" id="set-userName" placeholder="你的用户名">
+      </label>
+      <label>
+        <span>划词翻译</span>
+        <select id="set-selectionTrigger">
+          <option value="auto">选中后自动翻译</option>
+          <option value="icon">选中后点击图标翻译</option>
+          <option value="off">关闭划词翻译</option>
+        </select>
       </label>
       <div class="settings-actions">
         <button id="btn-save-settings" class="btn-primary">保存设置</button>
@@ -164,9 +172,8 @@
     </div>
   </section>
 
-  <script src="../lib/storage.js"></script>
   <script src="../lib/speech.js"></script>
   <script src="../lib/csv.js"></script>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

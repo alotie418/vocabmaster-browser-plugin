@@ -16,10 +16,12 @@
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
-    "https://*.supabase.co/*"
+    "https://*.workers.dev/*",
+    "https://translate.google.com/*"
   ],
   "background": {
-    "service_worker": "background/service-worker.js"
+    "service_worker": "background/service-worker.js",
+    "type": "module"
   },
   "content_scripts": [
     {

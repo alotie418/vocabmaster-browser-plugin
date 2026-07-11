@@ -1,0 +1,233 @@
+// VocabMaster API — Cloudflare Worker + D1
+// Every request must carry `Authorization: Bearer <API_TOKEN>`
+// (set the secret with `npx wrangler secret put API_TOKEN`).
+// The vocab table has a UNIQUE index on (user_id, word COLLATE NOCASE),
+// so duplicate protection is enforced by the database itself.
+
+const RESPONSE_HEADERS = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type'
+};
+
+const WORD_FIELDS = [
+  'word', 'phonetic', 'pos', 'translation', 'meaning_en',
+  'examples', 'context', 'freq_rank', 'mastery'
+];
+
+// Whitelist so the sort parameter can never inject SQL
+const SORTS = {
+  'created_at.desc': 'created_at DESC',
+  'created_at.asc': 'created_at ASC',
+  'word.asc': 'word COLLATE NOCASE ASC',
+  'mastery.asc': 'mastery ASC',
+  'freq_rank.desc': 'freq_rank DESC'
+};
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: RESPONSE_HEADERS });
+}
+
+// examples is stored as JSON text in D1; the API speaks arrays
+function rowToWord(row) {
+  if (!row) return row;
+  let examples = null;
+  if (row.examples) {
+    try { examples = JSON.parse(row.examples); } catch { examples = null; }
+  }
+  return { ...row, examples };
+}
+
+function normalizeExamples(examples) {
+  if (!examples) return null;
+  if (typeof examples === 'string') return examples || null;
+  // An empty array means "no examples" — store NULL so /words/incomplete
+  // and the enrich flow treat the word as still missing data
+  if (Array.isArray(examples) && examples.length === 0) return null;
+  return JSON.stringify(examples);
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: RESPONSE_HEADERS });
+    }
+
+    const auth = request.headers.get('Authorization') || '';
+    if (!env.API_TOKEN || auth !== `Bearer ${env.API_TOKEN}`) {
+      return json({ error: '未授权：API Token 错误或缺失' }, 401);
+    }
+
+    try {
+      return await route(request, env);
+    } catch (e) {
+      return json({ error: e.message || String(e) }, 500);
+    }
+  }
+};
+
+async function route(request, env) {
+  const db = env.DB;
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method;
+
+  if (path === '/health' && method === 'GET') {
+    await db.prepare('SELECT 1').first();
+    return json({ ok: true });
+  }
+
+  if (path === '/words' && method === 'GET') {
+    const userId = url.searchParams.get('user_id');
+    if (!userId) return json({ error: '缺少 user_id' }, 400);
+
+    const where = ['user_id = ?'];
+    const params = [userId];
+
+    const search = url.searchParams.get('search');
+    if (search) {
+      where.push('word LIKE ?');
+      params.push(`%${search}%`);
+    }
+    const pos = url.searchParams.get('pos');
+    if (pos) {
+      where.push('pos LIKE ?');
+      params.push(`%${pos}%`);
+    }
+    const freq = url.searchParams.get('freq');
+    if (freq === 'high') where.push('freq_rank <= 3');
+    else if (freq === 'medium') where.push('freq_rank BETWEEN 4 AND 6');
+    else if (freq === 'low') where.push('freq_rank >= 7');
+
+    const whereSql = where.join(' AND ');
+    const orderBy = SORTS[url.searchParams.get('sort')] || SORTS['created_at.desc'];
+    const limit = Math.min(parseInt(url.searchParams.get('limit')) || 5000, 5000);
+    const offset = parseInt(url.searchParams.get('offset')) || 0;
+
+    const countRow = await db.prepare(`SELECT COUNT(*) AS total FROM vocab WHERE ${whereSql}`)
+      .bind(...params).first();
+    const { results } = await db.prepare(
+      `SELECT * FROM vocab WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`
+    ).bind(...params).all();
+
+    return json({ data: results.map(rowToWord), total: countRow.total });
+  }
+
+  if (path === '/words/exists' && method === 'GET') {
+    const userId = url.searchParams.get('user_id');
+    const word = url.searchParams.get('word');
+    if (!userId || !word) return json({ error: '缺少 user_id 或 word' }, 400);
+    const row = await db.prepare(
+      'SELECT id FROM vocab WHERE user_id = ? AND word = ? COLLATE NOCASE LIMIT 1'
+    ).bind(userId, word).first();
+    return json({ exists: !!row });
+  }
+
+  if (path === '/words/incomplete' && method === 'GET') {
+    const userId = url.searchParams.get('user_id');
+    if (!userId) return json({ error: '缺少 user_id' }, 400);
+    const { results } = await db.prepare(
+      `SELECT * FROM vocab WHERE user_id = ?
+       AND (translation IS NULL OR meaning_en IS NULL OR examples IS NULL)
+       ORDER BY created_at DESC`
+    ).bind(userId).all();
+    return json({ data: results.map(rowToWord) });
+  }
+
+  if (path === '/words' && method === 'POST') {
+    const w = await request.json();
+    if (!w.user_id || !w.word) return json({ error: '缺少 user_id 或 word' }, 400);
+
+    const id = crypto.randomUUID();
+    // INSERT OR IGNORE + the unique index → detect duplicates by rows changed,
+    // never by matching D1's error text (which could change or be localized)
+    const res = await insertStmt(db, true).bind(...insertValues(id, w)).run();
+    if (res.meta.changes === 0) {
+      return json({ error: `「${w.word}」已在词库中，无需重复添加`, code: 'DUPLICATE' }, 409);
+    }
+    const created = await db.prepare('SELECT * FROM vocab WHERE id = ?').bind(id).first();
+    return json({ data: rowToWord(created) }, 201);
+  }
+
+  if (path === '/words/batch' && method === 'POST') {
+    const { user_id, words } = await request.json();
+    if (!user_id || !Array.isArray(words)) return json({ error: '缺少 user_id 或 words' }, 400);
+
+    // INSERT OR IGNORE + the unique index → case-insensitive dedup in one round trip
+    const stmt = insertStmt(db, true);
+    let saved = 0;
+    for (let i = 0; i < words.length; i += 50) {
+      const chunk = words.slice(i, i + 50).filter(w => w && w.word);
+      if (chunk.length === 0) continue;
+      const results = await db.batch(
+        chunk.map(w => stmt.bind(...insertValues(crypto.randomUUID(), { ...w, user_id })))
+      );
+      results.forEach(r => { if (r.meta.changes > 0) saved++; });
+    }
+    return json({ saved, skipped: words.length - saved });
+  }
+
+  const idMatch = path.match(/^\/words\/([0-9a-fA-F-]{36})$/);
+
+  if (idMatch && method === 'PATCH') {
+    const fields = await request.json();
+    const sets = [];
+    const params = [];
+    for (const key of WORD_FIELDS) {
+      if (key in fields) {
+        sets.push(`${key} = ?`);
+        params.push(key === 'examples' ? normalizeExamples(fields.examples) : fields[key]);
+      }
+    }
+    if (sets.length === 0) return json({ error: '没有可更新的字段' }, 400);
+    params.push(idMatch[1]);
+    const res = await db.prepare(`UPDATE vocab SET ${sets.join(', ')} WHERE id = ?`)
+      .bind(...params).run();
+    if (res.meta.changes === 0) return json({ error: '未找到该单词' }, 404);
+    return json({ ok: true });
+  }
+
+  if (idMatch && method === 'DELETE') {
+    const res = await db.prepare('DELETE FROM vocab WHERE id = ?').bind(idMatch[1]).run();
+    if (res.meta.changes === 0) return json({ error: '未找到该单词' }, 404);
+    return json({ ok: true });
+  }
+
+  if (path === '/words' && method === 'DELETE') {
+    const userId = url.searchParams.get('user_id');
+    // Explicit all=true guard so a buggy call can't silently wipe the library
+    if (!userId || url.searchParams.get('all') !== 'true') {
+      return json({ error: '清空词库需要 user_id 和 all=true' }, 400);
+    }
+    const res = await db.prepare('DELETE FROM vocab WHERE user_id = ?').bind(userId).run();
+    return json({ ok: true, deleted: res.meta.changes });
+  }
+
+  return json({ error: `未知接口: ${method} ${path}` }, 404);
+}
+
+function insertStmt(db, orIgnore = false) {
+  return db.prepare(
+    `INSERT ${orIgnore ? 'OR IGNORE ' : ''}INTO vocab
+     (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+}
+
+function insertValues(id, w) {
+  return [
+    id,
+    w.user_id,
+    w.word,
+    w.phonetic || null,
+    w.pos || null,
+    w.translation || null,
+    w.meaning_en || null,
+    normalizeExamples(w.examples),
+    w.context || null,
+    w.freq_rank ? parseInt(w.freq_rank) : null,
+    w.mastery ? parseInt(w.mastery) : 0,
+    w.created_at || new Date().toISOString()
+  ];
+}

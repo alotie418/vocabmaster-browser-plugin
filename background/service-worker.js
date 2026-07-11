@@ -1,4 +1,11 @@
-importScripts('../lib/storage.js', '../lib/gemini.js', '../lib/supabase.js');
+import { getConfig, isConfigured } from '../lib/storage.js';
+import { callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge } from '../lib/gemini.js';
+import {
+  dbSaveWord, dbGetWords, dbUpdateWord,
+  dbUpdateMastery, dbDeleteWord, dbBatchSave,
+  dbDeleteAllWords, dbGetIncompleteWords, dbCheckConnection,
+  dbWordExists
+} from '../lib/api.js';
 
 // ============================================================
 // Context Menu
@@ -11,6 +18,17 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+// The target page may have no content script (chrome:// pages, PDFs,
+// tabs opened before install) — swallow the rejection instead of leaking it
+function notifyTab(tabId, message) {
+  chrome.tabs.sendMessage(tabId, { type: 'SHOW_NOTIFICATION', message }).catch(() => {});
+}
+
+// Progress updates for popup; it may be closed, so ignore delivery failures
+function broadcast(message) {
+  chrome.runtime.sendMessage(message).catch(() => {});
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== 'vocabmaster-add') return;
 
@@ -19,10 +37,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   const config = await getConfig();
   if (!isConfigured(config)) {
-    chrome.tabs.sendMessage(tab.id, {
-      type: 'SHOW_NOTIFICATION',
-      message: '请先在 VocabMaster 设置中配置 API Key'
-    });
+    notifyTab(tab.id, '请先在 VocabMaster 设置中配置 API Key');
     return;
   }
 
@@ -47,17 +62,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
     const data = await callGemini(word, context, config.geminiKey);
     data.context = context;
-    await saveWordWithFallback(data, config);
+    const result = await saveWordWithFallback(data, config);
 
-    chrome.tabs.sendMessage(tab.id, {
-      type: 'SHOW_NOTIFICATION',
-      message: `已保存「${data.word}」— ${data.translation}`
-    });
+    if (!result.ok) {
+      notifyTab(tab.id, `添加失败：${result.error}`);
+    } else if (result.offline) {
+      notifyTab(tab.id, `已离线保存「${data.word}」，稍后自动同步`);
+    } else {
+      notifyTab(tab.id, `已保存「${data.word}」— ${data.translation}`);
+    }
   } catch (e) {
-    chrome.tabs.sendMessage(tab.id, {
-      type: 'SHOW_NOTIFICATION',
-      message: `添加失败：${e.message}`
-    });
+    notifyTab(tab.id, `添加失败：${e.message}`);
   }
 });
 
@@ -79,7 +94,28 @@ async function handleMessage(message) {
       if (!config.geminiKey) {
         return { ok: false, error: '请先配置 Gemini API Key' };
       }
-      const data = await callGemini(message.word, message.context || '', config.geminiKey);
+      const context = message.context || '';
+      // Same word in the same context → reuse cached result, saving Gemini quota
+      const cacheKey = `${message.word.toLowerCase()}\u0000${context.slice(0, 120)}`;
+      let data = await cacheGet(cacheKey);
+      if (!data) {
+        data = await callGemini(message.word, context, config.geminiKey);
+        await cachePut(cacheKey, data);
+      }
+
+      // Tell the UI whether this word is already in the library
+      let saved = false;
+      if (config.apiUrl && config.apiToken && config.userName) {
+        try { saved = await dbWordExists(data.word || message.word, config); } catch {}
+      }
+      return { ok: true, data, saved };
+    }
+
+    case 'TRANSLATE_SENTENCE': {
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      const data = await callGeminiSentence(message.sentence, config.geminiKey);
       return { ok: true, data };
     }
 
@@ -91,34 +127,34 @@ async function handleMessage(message) {
     }
 
     case 'GET_WORDS': {
-      if (!config.supaUrl || !config.supaKey || !config.userName) {
-        return { ok: false, error: '请先配置 Supabase 和用户名' };
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先配置 Worker API 和用户名' };
       }
-      const result = await supabaseGetWords(config, message.options || {});
-      return { ok: true, data: result.data, total: result.total, rlsWarning: result.rlsWarning };
+      const result = await dbGetWords(config, message.options || {});
+      return { ok: true, data: result.data, total: result.total };
     }
 
     case 'UPDATE_MASTERY': {
-      if (!config.supaUrl || !config.supaKey) {
-        return { ok: false, error: '未配置 Supabase' };
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
       }
-      await supabaseUpdateMastery(message.id, message.mastery, config);
+      await dbUpdateMastery(message.id, message.mastery, config);
       return { ok: true };
     }
 
     case 'DELETE_WORD': {
-      if (!config.supaUrl || !config.supaKey) {
-        return { ok: false, error: '未配置 Supabase' };
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
       }
-      await supabaseDeleteWord(message.id, config);
+      await dbDeleteWord(message.id, config);
       return { ok: true };
     }
 
     case 'TEST_CONNECTION': {
       let geminiOk = false;
-      let supabaseOk = false;
+      let dbOk = false;
       let geminiError = '';
-      let supabaseError = '';
+      let dbError = '';
 
       if (config.geminiKey) {
         try {
@@ -129,15 +165,15 @@ async function handleMessage(message) {
         geminiError = '未填写 API Key';
       }
 
-      if (config.supaUrl && config.supaKey) {
+      if (config.apiUrl && config.apiToken) {
         try {
-          supabaseOk = await supabaseCheckConnection(config);
-        } catch (e) { supabaseError = e.message; }
+          dbOk = await dbCheckConnection(config);
+        } catch (e) { dbError = e.message; }
       } else {
-        supabaseError = '未填写 URL 或 Key';
+        dbError = '未填写 API 地址或 Token';
       }
 
-      return { ok: true, gemini: geminiOk, supabase: supabaseOk, geminiError, supabaseError };
+      return { ok: true, gemini: geminiOk, db: dbOk, geminiError, dbError };
     }
 
     case 'IMPORT_WORDS': {
@@ -154,16 +190,13 @@ async function handleMessage(message) {
         const needsEnrich = !w.translation || !w.meaning_en || !w.examples;
 
         if (needsEnrich && config.geminiKey) {
-          // Send progress to popup
-          try {
-            chrome.runtime.sendMessage({
-              type: 'IMPORT_PROGRESS',
-              current: i + 1,
-              total: words.length,
-              word: w.word,
-              phase: 'translating'
-            });
-          } catch {}
+          broadcast({
+            type: 'IMPORT_PROGRESS',
+            current: i + 1,
+            total: words.length,
+            word: w.word,
+            phase: 'translating'
+          });
 
           try {
             const data = await callGemini(w.word, '', config.geminiKey);
@@ -175,7 +208,8 @@ async function handleMessage(message) {
               translation: w.translation || data.translation,
               meaning_en: w.meaning_en || data.meaning_en,
               freq_rank: w.freq_rank || data.freq_rank,
-              examples: data.examples || null,
+              examples: w.examples || data.examples || null,
+              context: w.context || null,
               mastery: w.mastery || 0
             };
             enrichCount++;
@@ -192,25 +226,22 @@ async function handleMessage(message) {
         enriched.push(w);
       }
 
-      // Send saving phase progress
-      try {
-        chrome.runtime.sendMessage({
-          type: 'IMPORT_PROGRESS',
-          current: words.length,
-          total: words.length,
-          phase: 'saving'
-        });
-      } catch {}
+      broadcast({
+        type: 'IMPORT_PROGRESS',
+        current: words.length,
+        total: words.length,
+        phase: 'saving'
+      });
 
-      const result = await supabaseBatchSave(enriched, config);
+      const result = await dbBatchSave(enriched, config);
       return { ok: true, ...result, enriched: enrichCount };
     }
 
     case 'CLEAR_LIBRARY': {
-      if (!config.supaUrl || !config.supaKey || !config.userName) {
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
         return { ok: false, error: '请先完成设置' };
       }
-      await supabaseDeleteAllWords(config);
+      await dbDeleteAllWords(config);
       return { ok: true };
     }
 
@@ -218,7 +249,7 @@ async function handleMessage(message) {
       if (!config.geminiKey) {
         return { ok: false, error: '请先配置 Gemini API Key' };
       }
-      const incomplete = await supabaseGetIncompleteWords(config);
+      const incomplete = await dbGetIncompleteWords(config);
       if (incomplete.length === 0) {
         return { ok: true, enriched: 0, message: '所有单词数据已完整' };
       }
@@ -226,18 +257,16 @@ async function handleMessage(message) {
       let enriched = 0;
       for (let i = 0; i < incomplete.length; i++) {
         const word = incomplete[i];
-        try {
-          chrome.runtime.sendMessage({
-            type: 'ENRICH_PROGRESS',
-            current: i + 1,
-            total: incomplete.length,
-            word: word.word
-          });
-        } catch {}
+        broadcast({
+          type: 'ENRICH_PROGRESS',
+          current: i + 1,
+          total: incomplete.length,
+          word: word.word
+        });
 
         try {
           const data = await callGemini(word.word, word.context || '', config.geminiKey);
-          await supabaseUpdateWord(word.id, {
+          await dbUpdateWord(word.id, {
             phonetic: word.phonetic || data.phonetic,
             pos: word.pos || data.pos,
             translation: word.translation || data.translation,
@@ -262,8 +291,8 @@ async function handleMessage(message) {
       }
       let wordList = [];
       try {
-        if (config.supaUrl && config.supaKey && config.userName) {
-          const wordsResp = await supabaseGetWords(config, { sort: 'created_at.desc' });
+        if (config.apiUrl && config.apiToken && config.userName) {
+          const wordsResp = await dbGetWords(config, { sort: 'created_at.desc' });
           wordList = wordsResp.data.map(w => w.word);
         }
       } catch {}
@@ -272,6 +301,11 @@ async function handleMessage(message) {
       const sample = shuffled.slice(0, Math.min(8, shuffled.length));
       const exercises = await callGeminiGrammar(sample, message.exerciseType || 'mixed', config.geminiKey);
       return { ok: true, data: exercises };
+    }
+
+    case 'TTS': {
+      const audioBase64 = await googleTTS(message.word);
+      return { ok: true, audio: audioBase64 };
     }
 
     case 'JUDGE_SENTENCE': {
@@ -290,18 +324,35 @@ async function handleMessage(message) {
 // ============================================================
 // Offline Fallback
 // ============================================================
+// fetch rejects with TypeError when the request never reached the server
+// (offline, DNS failure). Safari reports "Load failed".
+function isNetworkError(e) {
+  return e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(e.message || '');
+}
+
 async function saveWordWithFallback(wordData, config) {
   try {
-    const data = await supabaseSaveWord(wordData, config);
+    const data = await dbSaveWord(wordData, config);
     await flushPendingSync(config);
     return { ok: true, data };
-  } catch {
-    const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
-    pendingSync.push({ ...wordData, _queuedAt: Date.now() });
-    await chrome.storage.local.set({ pendingSync });
-    return { ok: true, offline: true };
+  } catch (e) {
+    // Only queue when the request never reached the server (offline).
+    // Persistent API errors (duplicate, RLS, bad key) must surface to the user,
+    // otherwise words silently pile up in a queue that can never flush.
+    if (isNetworkError(e)) {
+      const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
+      pendingSync.push({ ...wordData, _queuedAt: Date.now() });
+      await chrome.storage.local.set({ pendingSync });
+      return { ok: true, offline: true };
+    }
+    return { ok: false, error: e.message };
   }
 }
+
+// flush only runs after a successful save, so the network is up; give up on an
+// item that still keeps failing (e.g. bad data → persistent 500) instead of
+// retrying it forever and silently on every future save
+const MAX_SYNC_ATTEMPTS = 5;
 
 async function flushPendingSync(config) {
   const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
@@ -310,11 +361,55 @@ async function flushPendingSync(config) {
   const remaining = [];
   for (const item of pendingSync) {
     try {
-      const { _queuedAt, ...wordData } = item;
-      await supabaseSaveWord(wordData, config);
-    } catch {
-      remaining.push(item);
+      const { _queuedAt, _attempts, ...wordData } = item;
+      await dbSaveWord(wordData, config);
+    } catch (e) {
+      // A word saved elsewhere in the meantime is done — drop it
+      if (e.code === 'DUPLICATE') continue;
+      const attempts = (item._attempts || 0) + 1;
+      if (attempts < MAX_SYNC_ATTEMPTS) {
+        remaining.push({ ...item, _attempts: attempts });
+      } else {
+        console.warn(`VocabMaster: 放弃同步「${item.word}」，已重试 ${attempts} 次仍失败`, e.message);
+      }
     }
   }
   await chrome.storage.local.set({ pendingSync: remaining });
+}
+
+// ============================================================
+// Translation Cache (chrome.storage.local, LRU by insertion time)
+// ============================================================
+const CACHE_MAX = 200;
+
+async function cacheGet(key) {
+  const { translationCache = {} } = await chrome.storage.local.get('translationCache');
+  return translationCache[key]?.data || null;
+}
+
+async function cachePut(key, data) {
+  const { translationCache = {} } = await chrome.storage.local.get('translationCache');
+  translationCache[key] = { data, at: Date.now() };
+  const keys = Object.keys(translationCache);
+  if (keys.length > CACHE_MAX) {
+    keys.sort((a, b) => translationCache[a].at - translationCache[b].at);
+    keys.slice(0, keys.length - CACHE_MAX).forEach(k => delete translationCache[k]);
+  }
+  await chrome.storage.local.set({ translationCache });
+}
+
+// ============================================================
+// Google Translate TTS
+// ============================================================
+async function googleTTS(text) {
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=${encodeURIComponent(text)}`;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`TTS request failed: ${resp.status}`);
+  const buf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }

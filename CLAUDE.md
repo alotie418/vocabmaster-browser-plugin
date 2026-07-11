@@ -4,78 +4,143 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-VocabMaster — an English vocabulary learning tool combining a **Web App** and a **browser extension**.
-Target user: Chinese native speaker at intermediate English level, actively studying.
+VocabMaster — an English vocabulary learning **browser extension** (Chrome MV3, with a Safari
+Web Extension wrapper). Select text on any page to translate it via Gemini, save words to a
+personal vocabulary library in Cloudflare D1 (via a Worker), and practice with flashcards and
+AI-generated grammar exercises. Target user: Chinese native speaker at intermediate English level; all UI text is
+in Chinese.
+
+Note: an earlier single-file Web App (`vocab-master.html`) mentioned in old docs was never part
+of this repository. The extension is the entire project.
 
 ## Architecture
 
-**Web App** (`vocab-master.html`): Single self-contained HTML file — all HTML, CSS, and JS in one file. No framework, no build tools, no server needed. Open directly in a browser.
+No framework, no build step. Load the repo root as an unpacked extension in Chrome
+(`chrome://extensions` → Load unpacked) and reload after editing.
 
-**Browser Extension** (planned): Chrome + Safari via shared Manifest V3 Web Extension code. Will share the same Supabase backend and Gemini API integration.
+All UI surfaces send messages to the background service worker; **no frontend calls external
+APIs directly**:
 
-## Tech Stack
-
-- **Frontend**: Vanilla HTML/CSS/JS, single-file architecture
-- **AI Translation**: Gemini 2.0 Flash via Google AI Studio REST API
-- **Database**: Supabase (PostgreSQL), free tier
-- **Pronunciation**: Web Speech API (browser-native, US English)
-
-## Key API Details
-
-**Gemini 2.0 Flash endpoint:**
 ```
-POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={API_KEY}
+content/content.js   selection bubble (closed Shadow DOM, styles inlined in JS)
+popup/popup.js       5 tabs: translate / library / flashcards / grammar / settings
+practice.js          full-page practice tab (opened via chrome.tabs.create)
+        │ chrome.runtime.sendMessage
+        ▼
+background/service-worker.js   message router (ES module)
+        ├─ lib/gemini.js      Gemini API calls
+        ├─ lib/api.js         REST client for the vocab Worker API (see worker/)
+        └─ googleTTS()        translate.google.com/translate_tts (unofficial endpoint)
+
+worker/              Cloudflare Worker (vocabmaster-api) + D1 — the backend.
+                     Deployed separately with wrangler; the extension only talks to it.
 ```
-Response path: `data.candidates[0].content.parts[0].text`
 
-The prompt must request strict JSON (no markdown code fences) with fields:
-`word / phonetic / pos / translation / meaning_en / freq_rank / examples[]`
+Message types handled by the service worker: `TRANSLATE`, `TRANSLATE_SENTENCE`, `SAVE_WORD`,
+`GET_WORDS`, `UPDATE_MASTERY`, `DELETE_WORD`, `TEST_CONNECTION`, `IMPORT_WORDS`,
+`CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`. Responses are
+`{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
 
-## Known Naming Quirk
+Failed saves are queued in `chrome.storage.local` under `pendingSync` **only on network
+errors** (persistent API errors are surfaced to the user) and replayed after the next
+successful save. `TRANSLATE` results are cached in `chrome.storage.local` under
+`translationCache` (LRU, 200 entries, keyed by word + context prefix) and the response
+carries `saved: true` when the word is already in the library.
 
-The localStorage key and JS variable for the Gemini API key is named `anthropicKey` (historical). It actually stores a Gemini key (`AIza...`). Rename to `geminiKey` if refactoring.
+Selection translation (content script) has three trigger modes stored in
+`selectionTrigger`: `auto` (default, translate on select), `icon` (show a small 译 button
+first), `off`. Selections that don't look like a word/phrase but are mostly ASCII and
+≤300 chars get whole-sentence translation (`TRANSLATE_SENTENCE`) with tappable key-term
+chips; selections inside inputs/contenteditable are ignored; wrapping punctuation is
+stripped before lookup.
 
-## localStorage Config Keys
+### Module conventions (mixed, be careful)
+
+- ES modules: `background/service-worker.js` (`"type": "module"` in manifest), `popup/popup.js`,
+  `practice.js`, and `lib/gemini.js` / `lib/api.js` / `lib/storage.js`.
+- Plain scripts exposing globals: `lib/speech.js` (`speak()`) and `lib/csv.js` (`parseCSV()`),
+  loaded via `<script>` tags and via `content_scripts` order in the manifest (speech.js before
+  content.js). Don't convert these to modules without updating every loader.
+- `lib/ui-shared.js` is an ES module with UI helpers shared by popup.js and practice.js
+  (escapeHtml, word list, flashcards, grammar cards).
+
+## Tech Stack & Key APIs
+
+- **AI**: Gemini 2.5 Flash via Google AI Studio REST API:
+  `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={API_KEY}`
+  - All calls set `generationConfig.thinkingConfig.thinkingBudget = 0` (thinking off).
+  - Response parsing must skip thought parts: `parts.find(p => p.text !== undefined && !p.thought)`,
+    and check `finishReason === 'MAX_TOKENS'` and HTTP 429.
+  - Prompts request strict JSON (no markdown fences) with fields:
+    `word / phonetic / pos / translation / meaning_en / freq_rank / examples[{en,zh}]`.
+- **Database**: Cloudflare D1 (SQLite) behind a Cloudflare Worker (`worker/`), free tier
+  (5GB, 5M reads/day, 100K writes/day, never pauses). The Worker authenticates every request
+  with `Authorization: Bearer <API_TOKEN>` (a wrangler secret). D1 database name:
+  `vocabmaster`, id `affe71ab-6fcb-47a6-a634-8f33358b952e`.
+- **Pronunciation**: Google Translate TTS fetched by the service worker (base64 MP3 back to the
+  page), with Web Speech API as fallback — see `lib/speech.js` + `googleTTS()` in the service
+  worker. The `translate.google.com` host permission exists for this.
+
+## Config Keys (chrome.storage.sync, via lib/storage.js)
 
 | Key | Purpose |
 |-----|---------|
-| `supaUrl` | Supabase Project URL |
-| `supaKey` | Supabase anon key |
-| `anthropicKey` | Gemini API Key (see naming quirk above) |
-| `userName` | User identifier, used as `user_id` in Supabase |
+| `apiUrl` | Worker URL, e.g. `https://vocabmaster-api.xxx.workers.dev` |
+| `apiToken` | Must match the Worker's `API_TOKEN` secret |
+| `geminiKey` | Gemini API Key (`AIza...`) |
+| `userName` | User identifier, used as `user_id` in D1 |
+| `selectionTrigger` | Selection-translation mode: `auto` (default) / `icon` / `off` |
 
-## Supabase Table Schema
+There is no `anthropicKey` and no `localStorage` usage in this repo (that was the old Web App).
+
+## D1 Table Schema (worker/)
 
 ```sql
-create table vocab (
-  id uuid default gen_random_uuid() primary key,
-  user_id text not null,
-  word text not null,
-  phonetic text,
-  pos text,
-  translation text,
-  meaning_en text,
-  examples jsonb,
-  context text,
-  freq_rank int,
-  mastery int default 0,       -- 0=unknown, 1=fuzzy, 2=mastered
-  created_at timestamptz default now()
+CREATE TABLE vocab (
+  id TEXT PRIMARY KEY,          -- crypto.randomUUID() in the Worker
+  user_id TEXT NOT NULL,
+  word TEXT NOT NULL,
+  phonetic TEXT,
+  pos TEXT,
+  translation TEXT,
+  meaning_en TEXT,
+  examples TEXT,                -- JSON text; the Worker API speaks arrays
+  context TEXT,
+  freq_rank INTEGER,
+  mastery INTEGER DEFAULT 0,    -- 0=unknown, 1=fuzzy, 2=mastered
+  created_at TEXT NOT NULL      -- ISO string, set by the Worker
 );
+CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
 ```
 
-## Development
+The unique index enforces case-insensitive per-user dedup at the DB level; the Worker maps
+violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE /words`,
+`GET /words/exists`, `GET /words/incomplete`, `POST /words/batch` (INSERT OR IGNORE),
+`PATCH/DELETE /words/:id`, `GET /health`. Deploy with `npx wrangler deploy` from `worker/`;
+set the token with `npx wrangler secret put API_TOKEN`.
 
-No build step. Edit `vocab-master.html` and open/refresh in a browser. To test Supabase or Gemini integration, configure the four localStorage keys via the app's settings UI.
+A one-time Supabase→Worker migration script lives at
+`scripts/migrate-supabase-to-worker.mjs` (kept for reference).
+
+## Safari (safari/VocabMaster)
+
+Xcode project generated by `safari-web-extension-converter`. The extension target's Resources
+**reference** the repo root's shared code by relative path (`../../../`) — Chrome and Safari use
+the same source; rebuild in Xcode to pick up changes. The native layer
+(`SafariWebExtensionHandler`) is an unused echo stub; the host app is only an "enable the
+extension" shell.
 
 ## Constraints
 
-- Gemini free tier: 1500 requests/day, 15 requests/min
-- Supabase free tier: 500MB database, 50K requests/month
-- All UI text aimed at Chinese-speaking users (interface in Chinese)
+- Gemini free tier: 1500 requests/day, 15 requests/min — batch imports wait 4s between calls,
+  and the MV3 service worker may be killed mid-import on very large batches (no resume).
+- Cloudflare free tier: Workers 100K requests/day; D1 5GB, 5M row reads/day, 100K row
+  writes/day. No inactivity pausing.
+- All user-facing UI text in Chinese.
 
-## Browser Extension Notes (for future development)
+## Testing
 
-1. `manifest.json` must target Chrome MV3 and be compatible with Safari Web Extension conversion
-2. Extension reads page selection as context, calls the same Gemini API
-3. Writes to the same Supabase `vocab` table with matching `user_id`
-4. Popup UI should reuse the translation result card style from the Web App
+No automated tests for the extension; the Worker can be exercised locally with
+`npx wrangler dev --local` (schema via `wrangler d1 execute vocabmaster --local --file=schema.sql`,
+token via `worker/.dev.vars`). Configure the settings in the popup's 设置 tab and use 测试连接
+(note: it spends one real Gemini request). Reload the extension after edits.
