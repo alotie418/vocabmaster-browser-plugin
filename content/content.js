@@ -303,14 +303,22 @@
     let examplesHtml = '';
     if (data.examples && data.examples.length > 0) {
       examplesHtml = '<div class="vm-examples">' +
-        data.examples.map(ex => `
+        data.examples.map((ex, i) => `
           <div class="vm-example">
-            <div class="vm-example-en">${escapeHtml(ex.en)}</div>
+            <div class="vm-example-en"><button class="vm-ex-speak" data-ex="${i}" title="朗读例句">🔊</button>${escapeHtml(ex.en)}</div>
             <div class="vm-example-zh">${escapeHtml(ex.zh)}</div>
           </div>
         `).join('') +
         '</div>';
     }
+
+    // Enrichment (词根 / 近义 / 助记)
+    const syn = Array.isArray(data.synonyms) ? data.synonyms.filter(Boolean) : [];
+    const extraRows = [];
+    if (data.root) extraRows.push(`<div class="vm-extra-row"><span class="vm-extra-label">词根</span>${escapeHtml(data.root)}</div>`);
+    if (syn.length) extraRows.push(`<div class="vm-extra-row"><span class="vm-extra-label">近义</span>${escapeHtml(syn.join('、'))}</div>`);
+    if (data.mnemonic) extraRows.push(`<div class="vm-extra-row"><span class="vm-extra-label">助记</span>${escapeHtml(data.mnemonic)}</div>`);
+    const extraHtml = extraRows.length ? `<div class="vm-extra">${extraRows.join('')}</div>` : '';
 
     bubble.innerHTML = `
       <div class="vm-result">
@@ -324,6 +332,7 @@
         </div>
         <div class="vm-translation">${escapeHtml(data.translation)}</div>
         <div class="vm-meaning">${escapeHtml(data.meaning_en || '')}</div>
+        ${extraHtml}
         ${examplesHtml}
         <div class="vm-actions">
           <button class="vm-btn vm-btn-save${alreadySaved ? ' saved' : ''}"${alreadySaved ? ' disabled' : ''}>${alreadySaved ? '已在词库 ✓' : '保存'}</button>
@@ -336,6 +345,10 @@
     // Event handlers
     bubble.querySelector('.vm-btn-speak').addEventListener('click', () => {
       speak(data.word);
+    });
+
+    bubble.querySelectorAll('.vm-ex-speak').forEach(btn => {
+      btn.addEventListener('click', () => speak(data.examples[btn.dataset.ex].en));
     });
 
     bubble.querySelector('.vm-btn-close').addEventListener('click', removeBubble);
@@ -516,11 +529,23 @@
       .vm-translation { font-size: 18px; font-weight: 600; color: #333; margin-bottom: 4px; }
       .vm-meaning { color: #666; font-size: 13px; font-style: italic; margin-bottom: 8px; }
 
+      /* Enrichment (词根/近义/助记) */
+      .vm-extra { border-top: 1px solid #eee; padding-top: 8px; margin-top: 4px; }
+      .vm-extra-row { font-size: 12px; color: #555; margin-bottom: 4px; line-height: 1.4; }
+      .vm-extra-label {
+        display: inline-block; min-width: 30px;
+        color: #4A90D9; font-weight: 600; margin-right: 6px;
+      }
+
       /* Examples */
       .vm-examples { border-top: 1px solid #eee; padding-top: 8px; margin-top: 4px; }
       .vm-example { margin-bottom: 6px; }
       .vm-example-en { color: #333; font-size: 13px; }
       .vm-example-zh { color: #888; font-size: 12px; margin-top: 1px; }
+      .vm-ex-speak {
+        border: none; background: none; cursor: pointer;
+        font-size: 11px; padding: 0; margin-right: 4px; vertical-align: baseline;
+      }
 
       /* Actions */
       .vm-actions { display: flex; gap: 6px; margin-top: 12px; }

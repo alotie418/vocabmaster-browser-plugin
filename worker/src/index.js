@@ -32,14 +32,27 @@ function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: RESPONSE_HEADERS });
 }
 
-// examples is stored as JSON text in D1; the API speaks arrays
+// examples and notes are stored as JSON text in D1; the API speaks structured data.
+// notes packs the enrichment fields (synonyms/root/mnemonic) into one column so
+// they can be added without a schema change per field.
 function rowToWord(row) {
   if (!row) return row;
   let examples = null;
   if (row.examples) {
     try { examples = JSON.parse(row.examples); } catch { examples = null; }
   }
-  return { ...row, examples };
+  let notes = {};
+  if (row.notes) {
+    try { notes = JSON.parse(row.notes) || {}; } catch { notes = {}; }
+  }
+  const { notes: _raw, ...rest } = row;
+  return {
+    ...rest,
+    examples,
+    synonyms: notes.synonyms || null,
+    root: notes.root || null,
+    mnemonic: notes.mnemonic || null
+  };
 }
 
 function normalizeExamples(examples) {
@@ -49,6 +62,18 @@ function normalizeExamples(examples) {
   // and the enrich flow treat the word as still missing data
   if (Array.isArray(examples) && examples.length === 0) return null;
   return JSON.stringify(examples);
+}
+
+// Pack enrichment fields into the notes JSON column (null if all empty)
+function packNotes(w) {
+  const syn = Array.isArray(w.synonyms) ? w.synonyms.filter(Boolean) : [];
+  const root = (w.root || '').trim();
+  const mnemonic = (w.mnemonic || '').trim();
+  const notes = {};
+  if (syn.length) notes.synonyms = syn;
+  if (root) notes.root = root;
+  if (mnemonic) notes.mnemonic = mnemonic;
+  return Object.keys(notes).length ? JSON.stringify(notes) : null;
 }
 
 export default {
@@ -191,6 +216,12 @@ async function route(request, env) {
         params.push(key === 'examples' ? normalizeExamples(fields.examples) : fields[key]);
       }
     }
+    // Enrichment lives in the packed notes column (not a flat field). Rewrite it
+    // atomically when any enrichment field is present — lets ENRICH backfill it.
+    if ('synonyms' in fields || 'root' in fields || 'mnemonic' in fields) {
+      sets.push('notes = ?');
+      params.push(packNotes(fields));
+    }
     if (sets.length === 0) return json({ error: '没有可更新的字段' }, 400);
     params.push(idMatch[1]);
     const res = await db.prepare(`UPDATE vocab SET ${sets.join(', ')} WHERE id = ?`)
@@ -222,8 +253,8 @@ function insertStmt(db, orIgnore = false) {
   return db.prepare(
     `INSERT ${orIgnore ? 'OR IGNORE ' : ''}INTO vocab
      (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at,
-      due_date, "interval", ease, reps, lapses, last_reviewed)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      due_date, "interval", ease, reps, lapses, last_reviewed, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 }
 
@@ -272,6 +303,7 @@ function insertValues(id, w) {
     w.ease != null ? Number(w.ease) : 2.5,
     reps,
     w.lapses != null ? parseInt(w.lapses) : 0,
-    w.last_reviewed || null
+    w.last_reviewed || null,
+    packNotes(w)
   ];
 }
