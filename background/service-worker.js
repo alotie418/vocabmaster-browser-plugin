@@ -166,7 +166,7 @@ async function handleMessage(message) {
       if (!config.apiUrl || !config.apiToken) {
         return { ok: false, error: '未配置 Worker API' };
       }
-      const ALLOWED = ['translation', 'meaning_en', 'pos', 'note', 'examples'];
+      const ALLOWED = ['translation', 'meaning_en', 'pos', 'note', 'examples', 'tags'];
       const fields = {};
       for (const k of ALLOWED) if (k in (message.fields || {})) fields[k] = message.fields[k];
       if (Object.keys(fields).length === 0) return { ok: true };
@@ -264,6 +264,7 @@ async function handleMessage(message) {
               freq_rank: w.freq_rank || data.freq_rank,
               examples: w.examples || data.examples || null,
               context: w.context || null,
+              tags: w.tags || null,
               synonyms: data.synonyms || null,
               root: data.root || null,
               mnemonic: data.mnemonic || null,

@@ -17,7 +17,9 @@ const WORD_FIELDS = [
   // spaced-repetition scheduling
   'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed',
   // free-text personal note (flat column; PATCH-only, never inserted)
-  'note'
+  'note',
+  // organization: delimiter-wrapped tag string, e.g. '|work|toefl|'
+  'tags'
 ];
 
 // Whitelist so the sort parameter can never inject SQL
@@ -53,7 +55,8 @@ function rowToWord(row) {
     examples,
     synonyms: notes.synonyms || null,
     root: notes.root || null,
-    mnemonic: notes.mnemonic || null
+    mnemonic: notes.mnemonic || null,
+    tags: row.tags ? row.tags.split('|').filter(Boolean) : []
   };
 }
 
@@ -64,6 +67,24 @@ function normalizeExamples(examples) {
   // and the enrich flow treat the word as still missing data
   if (Array.isArray(examples) && examples.length === 0) return null;
   return JSON.stringify(examples);
+}
+
+// Tag chars to strip: the '|' delimiter and the LIKE wildcards '%' '_', plus ','.
+function sanitizeTag(t) {
+  return String(t || '').trim().replace(/[|%_,]/g, '').slice(0, 30);
+}
+// Normalize an array/string of tags to the stored '|a|b|' form (null if empty).
+// Case-insensitive dedup, first-seen casing preserved.
+function normalizeTags(tags) {
+  const list = typeof tags === 'string' ? tags.split(/[|,]/) : (Array.isArray(tags) ? tags : []);
+  const out = [];
+  const seen = new Set();
+  for (const t of list) {
+    const s = sanitizeTag(t);
+    const key = s.toLowerCase();
+    if (s && !seen.has(key)) { seen.add(key); out.push(s); }
+  }
+  return out.length ? '|' + out.join('|') + '|' : null;
 }
 
 // Pack enrichment fields into the notes JSON column (null if all empty)
@@ -135,6 +156,14 @@ async function route(request, env) {
     if (due) {
       where.push('due_date <= ?');
       params.push(due);
+    }
+    // tag=<name> → only words carrying that tag (delimiter-wrapped LIKE)
+    const rawTag = url.searchParams.get('tag');
+    if (rawTag) {
+      const tag = sanitizeTag(rawTag);
+      // a requested-but-invalid tag (e.g. only wildcards) must narrow to nothing, not no-op
+      if (tag) { where.push('tags LIKE ?'); params.push('%|' + tag + '|%'); }
+      else where.push('0');
     }
 
     const whereSql = where.join(' AND ');
@@ -215,7 +244,11 @@ async function route(request, env) {
       if (key in fields) {
         // quote the identifier so reserved-ish names like "interval" are safe
         sets.push(`"${key}" = ?`);
-        params.push(key === 'examples' ? normalizeExamples(fields.examples) : fields[key]);
+        params.push(
+          key === 'examples' ? normalizeExamples(fields.examples)
+            : key === 'tags' ? normalizeTags(fields.tags)
+              : fields[key]
+        );
       }
     }
     // Enrichment lives in the packed notes column (not a flat field). Rewrite it
@@ -255,8 +288,8 @@ function insertStmt(db, orIgnore = false) {
   return db.prepare(
     `INSERT ${orIgnore ? 'OR IGNORE ' : ''}INTO vocab
      (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at,
-      due_date, "interval", ease, reps, lapses, last_reviewed, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      due_date, "interval", ease, reps, lapses, last_reviewed, notes, tags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 }
 
@@ -306,6 +339,7 @@ function insertValues(id, w) {
     reps,
     w.lapses != null ? parseInt(w.lapses) : 0,
     w.last_reviewed || null,
-    packNotes(w)
+    packNotes(w),
+    normalizeTags(w.tags)
   ];
 }
