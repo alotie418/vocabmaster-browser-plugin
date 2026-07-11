@@ -32,7 +32,7 @@ chrome.storage.local.get('lastTab', ({ lastTab }) => {
 // ============================================================
 // Settings Tab
 // ============================================================
-const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger', 'highlightSaved', 'dailyReviewLimit'];
+const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger', 'highlightSaved', 'dailyReviewLimit', 'theme', 'reviewReminder', 'reminderHour'];
 
 async function loadSettings() {
   const config = await getConfig();

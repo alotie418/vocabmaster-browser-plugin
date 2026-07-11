@@ -127,10 +127,21 @@ stripped before lookup.
 | `selectionTrigger` | Selection-translation mode: `auto` (default) / `icon` / `off` |
 | `highlightSaved` | Web highlight of saved words: `off` (default) / `on` |
 | `dailyReviewLimit` | Max due cards per review session, string; `'60'` default, `'0'` = unlimited |
+| `theme` | `system` (default) / `light` / `dark` |
+| `reviewReminder` | Daily OS notification when words are due: `off` (default) / `on` |
+| `reminderHour` | Hour (0-23) to fire the reminder, string; `'20'` default |
 
-There is no `anthropicKey` and no `localStorage` usage in this repo (that was the old Web App).
-Manifest permissions: `activeTab`, `contextMenus`, `storage`, `scripting`, `alarms` (badge
-refresh). `chrome.storage.local` also holds `pendingSync`, `translationCache`, and `dailyStats`.
+There is no `anthropicKey`, and the only `localStorage` use is `theme.js` caching the resolved
+theme to avoid a flash (the app's data lives in `chrome.storage` / the Worker). Manifest
+permissions: `activeTab`, `contextMenus`, `storage`, `scripting`, `alarms` (badge + reminder),
+`notifications` (review reminder). `chrome.storage.local` holds `pendingSync`,
+`translationCache`, `dailyStats`, and `lastReminderDay`.
+
+Theme: `lib/theme.js` (a plain script loaded first in popup.html/practice.html) resolves the
+`theme` setting to `html[data-theme-resolved="dark"|"light"]`, which a dark CSS layer appended
+to `popup.css`/`practice.css` keys on. The content bubble self-resolves (closed Shadow DOM) via
+`getBubbleStyles(dark)`. Review reminders fire from the hourly `dueRefresh` alarm
+(`maybeReviewReminder`) at/after `reminderHour` if words are due and none reviewed today.
 
 ## D1 Table Schema (worker/)
 

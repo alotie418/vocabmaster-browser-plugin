@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="popup.css">
+  <script src="../lib/theme.js"></script>
   <title>VocabMaster</title>
 </head>
 <body>
@@ -178,6 +179,25 @@
       <label>
         <span>每日复习上限（0 = 不限）</span>
         <input type="number" id="set-dailyReviewLimit" min="0" step="10" placeholder="60">
+      </label>
+      <label>
+        <span>主题</span>
+        <select id="set-theme">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+      <label>
+        <span>复习提醒</span>
+        <select id="set-reviewReminder">
+          <option value="off">关闭</option>
+          <option value="on">每天有到期单词时提醒</option>
+        </select>
+      </label>
+      <label>
+        <span>提醒时间（0-23 点）</span>
+        <input type="number" id="set-reminderHour" min="0" max="23" step="1" placeholder="20">
       </label>
       <div class="settings-actions">
         <button id="btn-save-settings" class="btn-primary">保存设置</button>
