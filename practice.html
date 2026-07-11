@@ -17,6 +17,7 @@
     <button class="tab active" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡练习</button>
     <button class="tab" data-tab="quiz">测验</button>
+    <button class="tab" data-tab="pronounce">发音</button>
     <button class="tab" data-tab="grammar">语法练习</button>
     <button class="tab" data-tab="stats">数据</button>
   </nav>
@@ -143,6 +144,39 @@
         <button id="btn-quiz-next" class="btn-secondary btn-sm hidden">下一题 →</button>
       </div>
       <div id="quiz-empty" class="empty-state hidden"></div>
+    </section>
+
+    <!-- 发音 Tab -->
+    <section id="tab-pronounce" class="tab-panel">
+      <div class="pronounce-controls">
+        <select id="pronounce-scope">
+          <option value="due">今日到期</option>
+          <option value="all">全部</option>
+        </select>
+        <select id="pronounce-tag">
+          <option value="">全部标签</option>
+        </select>
+        <button id="btn-start-pronounce" class="btn-primary btn-sm">开始</button>
+      </div>
+      <div id="pronounce-area" class="pronounce-area hidden">
+        <div class="pronounce-progress"><span id="pron-current">0</span> / <span id="pron-total">0</span></div>
+        <div class="pronounce-word" id="pron-word"></div>
+        <div class="pronounce-phon" id="pron-phon"></div>
+        <button id="btn-pron-play" class="btn-secondary btn-sm">🔊 听标准发音</button>
+        <div class="pronounce-mic">
+          <button id="btn-pron-record" class="btn-primary">🎤 点击朗读</button>
+          <div id="pron-selfrate" class="pronounce-selfrate hidden">
+            <button id="btn-pron-no" class="btn-secondary btn-sm">不会</button>
+            <button id="btn-pron-yes" class="btn-primary btn-sm">读对了</button>
+          </div>
+        </div>
+        <div id="pron-feedback" class="pronounce-feedback hidden"></div>
+        <div id="pron-next-row" class="pronounce-next hidden">
+          <button id="btn-pron-mastered" class="btn-secondary btn-sm">标记已掌握</button>
+          <button id="btn-pron-next" class="btn-primary btn-sm">下一个 →</button>
+        </div>
+      </div>
+      <div id="pronounce-empty" class="empty-state hidden"></div>
     </section>
 
     <!-- 数据 Tab -->
