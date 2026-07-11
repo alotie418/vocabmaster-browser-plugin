@@ -3,3 +3,13 @@
 #vocabmaster-host {
   all: initial;
 }
+
+/* Saved-word highlight injected into page text (Feature: web highlight) */
+.vocabmaster-hl {
+  background: linear-gradient(transparent 60%, rgba(74, 144, 217, 0.28) 60%);
+  border-bottom: 1px dotted rgba(74, 144, 217, 0.8);
+  cursor: pointer;
+}
+.vocabmaster-hl:hover {
+  background: rgba(74, 144, 217, 0.28);
+}

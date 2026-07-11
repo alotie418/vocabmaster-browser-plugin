@@ -32,7 +32,7 @@ chrome.storage.local.get('lastTab', ({ lastTab }) => {
 // ============================================================
 // Settings Tab
 // ============================================================
-const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger'];
+const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger', 'highlightSaved', 'dailyReviewLimit'];
 
 async function loadSettings() {
   const config = await getConfig();
@@ -291,7 +291,11 @@ async function startPractice() {
       return;
     }
 
-    const cards = mode === 'due' ? response.data : applyFlashcardMode(response.data, mode);
+    let cards = mode === 'due' ? response.data : applyFlashcardMode(response.data, mode);
+    if (mode === 'due') {
+      const n = parseInt((await getConfig()).dailyReviewLimit);
+      if (Number.isFinite(n) && n > 0) cards = cards.slice(0, n); // daily cap
+    }
     if (cards.length === 0) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');

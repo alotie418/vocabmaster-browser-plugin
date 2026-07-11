@@ -38,9 +38,23 @@ worker/              Cloudflare Worker (vocabmaster-api) + D1 — the backend.
 
 Message types handled by the service worker: `TRANSLATE`, `TRANSLATE_SENTENCE`, `SAVE_WORD`,
 `GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW`, `DELETE_WORD`, `TEST_CONNECTION`,
-`IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`.
-Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
-`ENRICH_PROGRESS` back.
+`IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`,
+`GET_DAILY_STATS` (today's review count + streak), `GET_VOCAB_SET` (light word list for
+on-page highlighting). Responses are `{ ok, data?/error? }`. Long tasks broadcast
+`IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
+
+Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 语法 / 数据.
+- **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写. Pure question
+  generation in `lib/quiz.js`; auto-grades (correct→good, wrong→again) via `UPDATE_REVIEW`.
+- **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution.
+- **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats` (day/count/streak);
+  a `chrome.alarms` tick + save/review/clear refresh the toolbar badge with today's due count
+  (needs the `alarms` permission). Due sessions (flashcard + quiz) are capped to
+  `dailyReviewLimit`.
+- **Web highlight** (content script, `highlightSaved` = 'on'): fetches `GET_VOCAB_SET`, wraps
+  whole-word matches of not-yet-mastered words in `<span class="vocabmaster-hl">` (TreeWalker +
+  guarded MutationObserver; skips inputs/editable/script/our host); hover shows the translation
+  (`title`), click opens the translation bubble.
 
 Spaced repetition (SRS): flashcard grading uses SM-2 (`lib/srs.js`, Anki 4-button
 again/hard/good/easy). Each grade computes the next schedule client-side and persists it via
@@ -67,12 +81,15 @@ stripped before lookup.
 ### Module conventions (mixed, be careful)
 
 - ES modules: `background/service-worker.js` (`"type": "module"` in manifest), `popup/popup.js`,
-  `practice.js`, and `lib/gemini.js` / `lib/api.js` / `lib/storage.js`.
+  `practice.js`, and `lib/gemini.js` / `lib/api.js` / `lib/storage.js` / `lib/srs.js` /
+  `lib/quiz.js`.
 - Plain scripts exposing globals: `lib/speech.js` (`speak()`) and `lib/csv.js` (`parseCSV()`),
   loaded via `<script>` tags and via `content_scripts` order in the manifest (speech.js before
-  content.js). Don't convert these to modules without updating every loader.
+  content.js). Don't convert these to modules without updating every loader. `content/content.js`
+  is also a plain script (not a module).
 - `lib/ui-shared.js` is an ES module with UI helpers shared by popup.js and practice.js
-  (escapeHtml, word list, flashcards, grammar cards).
+  (escapeHtml, word list, flashcards, grammar cards, enrichment). `lib/srs.js` (SM-2) and
+  `lib/quiz.js` (quiz question generation) are pure/testable.
 
 ## Tech Stack & Key APIs
 
@@ -100,8 +117,12 @@ stripped before lookup.
 | `geminiKey` | Gemini API Key (`AIza...`) |
 | `userName` | User identifier, used as `user_id` in D1 |
 | `selectionTrigger` | Selection-translation mode: `auto` (default) / `icon` / `off` |
+| `highlightSaved` | Web highlight of saved words: `off` (default) / `on` |
+| `dailyReviewLimit` | Max due cards per review session, string; `'60'` default, `'0'` = unlimited |
 
 There is no `anthropicKey` and no `localStorage` usage in this repo (that was the old Web App).
+Manifest permissions: `activeTab`, `contextMenus`, `storage`, `scripting`, `alarms` (badge
+refresh). `chrome.storage.local` also holds `pendingSync`, `translationCache`, and `dailyStats`.
 
 ## D1 Table Schema (worker/)
 

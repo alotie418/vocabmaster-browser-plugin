@@ -15,7 +15,9 @@
   <nav class="tabs">
     <button class="tab active" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡练习</button>
+    <button class="tab" data-tab="quiz">测验</button>
     <button class="tab" data-tab="grammar">语法练习</button>
+    <button class="tab" data-tab="stats">数据</button>
   </nav>
 
   <main class="container">
@@ -103,6 +105,39 @@
       <div id="flashcard-empty" class="empty-state hidden">
         <p>单词库为空，请先添加一些单词</p>
       </div>
+    </section>
+
+    <!-- 测验 Tab -->
+    <section id="tab-quiz" class="tab-panel">
+      <div class="quiz-controls">
+        <select id="quiz-mode">
+          <option value="cn2en">看中文选英文</option>
+          <option value="en2cn">看英文选中文</option>
+          <option value="spell">听音拼写</option>
+        </select>
+        <select id="quiz-scope">
+          <option value="due">今日到期</option>
+          <option value="all">全部</option>
+        </select>
+        <button id="btn-start-quiz" class="btn-primary btn-sm">开始测验</button>
+      </div>
+      <div id="quiz-area" class="quiz-area hidden">
+        <div class="quiz-progress"><span id="quiz-current">0</span> / <span id="quiz-total">0</span></div>
+        <div id="quiz-prompt" class="quiz-prompt"></div>
+        <div id="quiz-options" class="quiz-options"></div>
+        <div id="quiz-spell" class="quiz-spell hidden">
+          <input type="text" id="quiz-spell-input" placeholder="输入你听到的单词" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="btn-quiz-submit" class="btn-primary btn-sm">提交</button>
+        </div>
+        <div id="quiz-feedback" class="quiz-feedback hidden"></div>
+        <button id="btn-quiz-next" class="btn-secondary btn-sm hidden">下一题 →</button>
+      </div>
+      <div id="quiz-empty" class="empty-state hidden"></div>
+    </section>
+
+    <!-- 数据 Tab -->
+    <section id="tab-stats" class="tab-panel">
+      <div id="stats-area" class="stats-area"></div>
     </section>
 
     <!-- 语法练习 Tab -->

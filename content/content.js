@@ -10,14 +10,23 @@
   // ============================================================
   // selectionTrigger: 'auto' = translate on select, 'icon' = show a small
   // trigger button first, 'off' = selection translation disabled
-  const settings = { selectionTrigger: 'auto' };
+  // highlightSaved: 'on' = underline saved (not-yet-mastered) words on the page
+  const settings = { selectionTrigger: 'auto', highlightSaved: 'off' };
 
-  chrome.storage.sync.get({ selectionTrigger: 'auto' }, (v) => {
+  chrome.storage.sync.get({ selectionTrigger: 'auto', highlightSaved: 'off' }, (v) => {
     settings.selectionTrigger = v.selectionTrigger || 'auto';
+    settings.highlightSaved = v.highlightSaved || 'off';
+    if (settings.highlightSaved === 'on') initHighlight();
   });
   chrome.storage.onChanged.addListener((changes, ns) => {
-    if (ns === 'sync' && changes.selectionTrigger) {
+    if (ns !== 'sync') return;
+    if (changes.selectionTrigger) {
       settings.selectionTrigger = changes.selectionTrigger.newValue || 'auto';
+    }
+    if (changes.highlightSaved) {
+      settings.highlightSaved = changes.highlightSaved.newValue || 'off';
+      if (settings.highlightSaved === 'on') initHighlight();
+      else teardownHighlight();
     }
   });
 
@@ -615,4 +624,187 @@
       .vm-term-zh { color: #888; margin-left: 4px; }
     `;
   }
+
+  // ============================================================
+  // Saved-word highlighting on the page
+  // ============================================================
+  const HL_CLASS = 'vocabmaster-hl';
+  const MAX_WORDS = 2000;   // cap regex size
+  const MAX_HL = 600;       // cap highlights per page
+  const MAX_EXAMINE = 15000; // cap text nodes scanned per pass (bounds regex cost)
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'CODE', 'PRE', 'KBD', 'A']);
+
+  let hlRegex = null;
+  let hlMap = null;         // lowercase word → translation
+  let hlCount = 0;
+  let hlObserver = null;
+  let hlBusy = false;
+  let hlScanQueue = new Set();
+  let hlScanTimer = null;
+  let hlInited = false;
+  let hlGen = 0;            // invalidates in-flight init() runs across on/off toggles
+
+  function escapeRegex(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 200));
+
+  async function initHighlight() {
+    if (hlInited) return;
+    hlInited = true;
+    const gen = ++hlGen;
+    let resp;
+    try {
+      resp = await new Promise((resolve) => {
+        if (!isExtensionValid()) return resolve(null);
+        chrome.runtime.sendMessage({ type: 'GET_VOCAB_SET' }, resolve);
+      });
+    } catch { resp = null; }
+    // superseded by a newer toggle, or torn down while the request was in flight
+    if (gen !== hlGen || !hlInited) return;
+    if (!resp || !resp.ok || !resp.words || resp.words.length === 0) {
+      hlInited = false; // allow a later retry (network was down / library was empty)
+      return;
+    }
+
+    hlMap = new Map();
+    const words = [];
+    for (const w of resp.words) {
+      const key = w.word.toLowerCase();
+      if (hlMap.has(key)) continue;
+      hlMap.set(key, w.translation);
+      words.push(w.word);
+      if (words.length >= MAX_WORDS) break;
+    }
+    // longer words first so "take care of" wins over "care"
+    words.sort((a, b) => b.length - a.length);
+    try {
+      hlRegex = new RegExp(`\\b(${words.map(escapeRegex).join('|')})\\b`, 'gi');
+    } catch { hlInited = false; return; }
+
+    startHighlightObserver();
+    // defer the first full-document scan off the critical path
+    idle(() => { if (gen === hlGen) scanAndHighlight(document.body); });
+  }
+
+  function teardownHighlight() {
+    hlGen++; // invalidate any init() awaiting a response
+    hlInited = false;
+    hlObserver?.disconnect();
+    hlObserver = null;
+    clearTimeout(hlScanTimer);
+    hlScanQueue.clear();
+    hlRegex = null;
+    hlMap = null;
+    hlCount = 0;
+    document.querySelectorAll(`.${HL_CLASS}`).forEach(unwrap);
+  }
+
+  function unwrap(span) {
+    const parent = span.parentNode;
+    if (!parent) return;
+    parent.replaceChild(document.createTextNode(span.textContent), span);
+    parent.normalize();
+  }
+
+  function isSkippable(el) {
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      if (SKIP_TAGS.has(e.tagName)) return true;
+      if (e.isContentEditable) return true;
+      if (e.id === HOST_ID) return true;
+      if (e.classList && e.classList.contains(HL_CLASS)) return true;
+    }
+    return false;
+  }
+
+  function scanAndHighlight(root) {
+    if (!hlRegex || hlCount >= MAX_HL || !root || root.nodeType !== Node.ELEMENT_NODE) return;
+    hlBusy = true;
+    try {
+      let examined = 0;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          // bound total work: stop examining nodes once the cap is hit
+          if (++examined > MAX_EXAMINE) return NodeFilter.FILTER_REJECT;
+          if (!node.nodeValue || node.nodeValue.length < 2) return NodeFilter.FILTER_REJECT;
+          const p = node.parentElement;
+          if (!p || isSkippable(p)) return NodeFilter.FILTER_REJECT;
+          hlRegex.lastIndex = 0;
+          return hlRegex.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      });
+      const targets = [];
+      let n;
+      while ((n = walker.nextNode())) {
+        targets.push(n);
+        if (targets.length >= 400) break;
+      }
+      targets.forEach(highlightTextNode);
+    } finally {
+      hlBusy = false;
+    }
+  }
+
+  function highlightTextNode(node) {
+    if (hlCount >= MAX_HL) return;
+    const text = node.nodeValue;
+    hlRegex.lastIndex = 0;
+    let m, last = 0, frag = null;
+    while ((m = hlRegex.exec(text)) !== null) {
+      if (hlCount >= MAX_HL) break;
+      if (!frag) frag = document.createDocumentFragment();
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const span = document.createElement('span');
+      span.className = HL_CLASS;
+      span.textContent = m[0];
+      const tr = hlMap.get(m[0].toLowerCase());
+      if (tr) span.title = tr;
+      span.dataset.vmWord = m[0];
+      frag.appendChild(span);
+      last = m.index + m[0].length;
+      hlCount++;
+      if (m.index === hlRegex.lastIndex) hlRegex.lastIndex++;
+    }
+    if (frag) {
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode?.replaceChild(frag, node);
+    }
+  }
+
+  function startHighlightObserver() {
+    hlObserver?.disconnect(); // never leave a previous observer running
+    hlObserver = new MutationObserver((muts) => {
+      if (hlBusy || hlCount >= MAX_HL) return;
+      for (const mu of muts) {
+        for (const node of mu.addedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE &&
+              node.id !== HOST_ID &&
+              !(node.classList && node.classList.contains(HL_CLASS))) {
+            hlScanQueue.add(node);
+          }
+        }
+      }
+      if (hlScanQueue.size === 0) return;
+      clearTimeout(hlScanTimer);
+      hlScanTimer = setTimeout(flushHighlightQueue, 500);
+    });
+    hlObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function flushHighlightQueue() {
+    const roots = [...hlScanQueue];
+    hlScanQueue.clear();
+    roots.forEach(r => { if (r.isConnected) scanAndHighlight(r); });
+  }
+
+  // Click a highlight → open the full translation bubble for that word
+  document.addEventListener('click', (e) => {
+    const hl = e.target.closest?.(`.${HL_CLASS}`);
+    if (!hl) return;
+    const rect = hl.getBoundingClientRect();
+    const block = hl.closest('p, div, li, td, section, article') || hl.parentElement;
+    const ctx = (block?.textContent || '').slice(0, 300);
+    showBubble(hl.dataset.vmWord, ctx, rect);
+  });
 })();
