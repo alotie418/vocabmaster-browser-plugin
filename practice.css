@@ -812,3 +812,103 @@ body {
 .hidden {
   display: none !important;
 }
+
+/* ============================================================
+   Dark mode — keyed on html[data-theme-resolved="dark"] (lib/theme.js).
+   Additive layer: light mode is untouched.
+   ============================================================ */
+html[data-theme-resolved="dark"] { color-scheme: dark; }
+html[data-theme-resolved="dark"] body { background: #16181c; color: #e4e6eb; }
+
+/* white card surfaces */
+html[data-theme-resolved="dark"] .tabs,
+html[data-theme-resolved="dark"] .word-item,
+html[data-theme-resolved="dark"] .flashcard-front,
+html[data-theme-resolved="dark"] .flashcard-back,
+html[data-theme-resolved="dark"] .grammar-card,
+html[data-theme-resolved="dark"] .grammar-stats {
+  background: #24282e;
+  color: #e4e6eb;
+  border-color: #3a3f47;
+}
+
+/* inputs / selects / textareas / secondary + nav buttons / options */
+html[data-theme-resolved="dark"] input,
+html[data-theme-resolved="dark"] select,
+html[data-theme-resolved="dark"] textarea,
+html[data-theme-resolved="dark"] .btn-secondary,
+html[data-theme-resolved="dark"] .btn-nav,
+html[data-theme-resolved="dark"] .btn-card-speak,
+html[data-theme-resolved="dark"] .option-btn,
+html[data-theme-resolved="dark"] .quiz-option {
+  background: #2c313a;
+  color: #e4e6eb;
+  border-color: #3a3f47;
+}
+html[data-theme-resolved="dark"] .btn-secondary:hover,
+html[data-theme-resolved="dark"] .btn-nav:hover,
+html[data-theme-resolved="dark"] .btn-card-speak:hover,
+html[data-theme-resolved="dark"] .option-btn:hover,
+html[data-theme-resolved="dark"] .quiz-option:hover:not(:disabled) { background: #333a44; }
+
+/* primary text / headings */
+html[data-theme-resolved="dark"] .word-item-word,
+html[data-theme-resolved="dark"] .card-word,
+html[data-theme-resolved="dark"] .card-translation,
+html[data-theme-resolved="dark"] .card-examples .example-en,
+html[data-theme-resolved="dark"] .grammar-question,
+html[data-theme-resolved="dark"] .quiz-prompt,
+html[data-theme-resolved="dark"] .quiz-answer { color: #e4e6eb; }
+
+/* muted text */
+html[data-theme-resolved="dark"] .tab,
+html[data-theme-resolved="dark"] .extra-row,
+html[data-theme-resolved="dark"] .word-item-translation,
+html[data-theme-resolved="dark"] .card-phonetic,
+html[data-theme-resolved="dark"] .card-meaning,
+html[data-theme-resolved="dark"] .card-examples .example-zh,
+html[data-theme-resolved="dark"] .flashcard-progress,
+html[data-theme-resolved="dark"] .grammar-progress,
+html[data-theme-resolved="dark"] .grammar-card-number,
+html[data-theme-resolved="dark"] .status-bar,
+html[data-theme-resolved="dark"] .empty-state,
+html[data-theme-resolved="dark"] .loading,
+html[data-theme-resolved="dark"] .quiz-progress,
+html[data-theme-resolved="dark"] .quiz-answer-en,
+html[data-theme-resolved="dark"] .stat-label,
+html[data-theme-resolved="dark"] .mastery-legend,
+html[data-theme-resolved="dark"] .grammar-stats .score-label { color: #9aa0a6; }
+
+/* borders */
+html[data-theme-resolved="dark"] .vocab-extra,
+html[data-theme-resolved="dark"] .card-examples { border-top-color: #3a3f47; }
+
+/* alt surfaces */
+html[data-theme-resolved="dark"] .card-context,
+html[data-theme-resolved="dark"] .grammar-explanation,
+html[data-theme-resolved="dark"] .stat-tile,
+html[data-theme-resolved="dark"] .btn-quiz-replay,
+html[data-theme-resolved="dark"] .due-count { background: #2c313a; color: #c8ccd2; }
+html[data-theme-resolved="dark"] .mastery-bar { background: #2c313a; }
+html[data-theme-resolved="dark"] .stat-num { color: #6aa9e0; }
+
+/* word detail / edit modal (openWordDetail injects .vm-detail into the page) */
+html[data-theme-resolved="dark"] .vm-detail { background: #24282e; color: #e4e6eb; }
+html[data-theme-resolved="dark"] .vm-detail-word,
+html[data-theme-resolved="dark"] .vm-detail-tr { color: #e4e6eb; }
+html[data-theme-resolved="dark"] .vm-detail input,
+html[data-theme-resolved="dark"] .vm-detail textarea,
+html[data-theme-resolved="dark"] .vm-tag-input,
+html[data-theme-resolved="dark"] .vm-ex-del { background: #2c313a; color: #e4e6eb; border-color: #3a3f47; }
+html[data-theme-resolved="dark"] .vm-detail-context,
+html[data-theme-resolved="dark"] .vm-detail-note { background: #2c313a; color: #c8ccd2; }
+html[data-theme-resolved="dark"] .vm-detail-en { color: #c8ccd2; }
+html[data-theme-resolved="dark"] .vm-detail-phon { color: #9aa0a6; }
+
+/* keep the "correct answer" green readable on the darkened explanation panel */
+html[data-theme-resolved="dark"] .correct-answer { color: #6bbf73; }
+
+/* FOUC: system-dark users get the page bg before theme.js resolves */
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme-resolved]) body { background: #16181c; color: #e4e6eb; }
+}

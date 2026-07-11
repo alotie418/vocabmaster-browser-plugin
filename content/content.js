@@ -11,11 +11,13 @@
   // selectionTrigger: 'auto' = translate on select, 'icon' = show a small
   // trigger button first, 'off' = selection translation disabled
   // highlightSaved: 'on' = underline saved (not-yet-mastered) words on the page
-  const settings = { selectionTrigger: 'auto', highlightSaved: 'off' };
+  // theme: 'system' | 'light' | 'dark' — the bubble self-resolves (closed Shadow DOM)
+  const settings = { selectionTrigger: 'auto', highlightSaved: 'off', theme: 'system' };
 
-  chrome.storage.sync.get({ selectionTrigger: 'auto', highlightSaved: 'off' }, (v) => {
+  chrome.storage.sync.get({ selectionTrigger: 'auto', highlightSaved: 'off', theme: 'system' }, (v) => {
     settings.selectionTrigger = v.selectionTrigger || 'auto';
     settings.highlightSaved = v.highlightSaved || 'off';
+    settings.theme = v.theme || 'system';
     if (settings.highlightSaved === 'on') initHighlight();
   });
   chrome.storage.onChanged.addListener((changes, ns) => {
@@ -23,12 +25,20 @@
     if (changes.selectionTrigger) {
       settings.selectionTrigger = changes.selectionTrigger.newValue || 'auto';
     }
+    if (changes.theme) settings.theme = changes.theme.newValue || 'system';
     if (changes.highlightSaved) {
       settings.highlightSaved = changes.highlightSaved.newValue || 'off';
       if (settings.highlightSaved === 'on') initHighlight();
       else teardownHighlight();
     }
   });
+
+  // Resolve the bubble's dark/light appearance from the setting (+ OS for 'system')
+  function isDarkTheme() {
+    if (settings.theme === 'dark') return true;
+    if (settings.theme === 'light') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
 
   // Check if extension context is still valid
   function isExtensionValid() {
@@ -160,7 +170,7 @@
     const shadow = currentHost.attachShadow({ mode: 'closed' });
 
     const style = document.createElement('style');
-    style.textContent = getBubbleStyles();
+    style.textContent = getBubbleStyles(isDarkTheme());
     shadow.appendChild(style);
 
     const bubble = document.createElement('div');
@@ -281,7 +291,7 @@
 
     const shadow = currentHost.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
-    style.textContent = getBubbleStyles();
+    style.textContent = getBubbleStyles(isDarkTheme());
     shadow.appendChild(style);
 
     const icon = document.createElement('button');
@@ -468,7 +478,11 @@
       .replace(/'/g, '&#39;');
   }
 
-  function getBubbleStyles() {
+  function getBubbleStyles(dark) {
+    return baseBubbleStyles() + (dark ? darkBubbleStyles() : '');
+  }
+
+  function baseBubbleStyles() {
     return `
       .vm-bubble {
         width: 320px;
@@ -622,6 +636,27 @@
       }
       .vm-term:hover { background: #e0efff; }
       .vm-term-zh { color: #888; margin-left: 4px; }
+    `;
+  }
+
+  // Dark overrides for the bubble (closed Shadow DOM → self-contained, no page leak)
+  function darkBubbleStyles() {
+    return `
+      .vm-bubble { background: #24282e; color: #e4e6eb; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
+      .vm-word-header, .vm-word { color: #f0f2f5; }
+      .vm-translation { color: #e4e6eb; }
+      .vm-phonetic, .vm-meaning, .vm-example-zh, .vm-loading-text, .vm-terms-title, .vm-term-zh { color: #9aa0a6; }
+      .vm-example-en, .vm-sentence-en { color: #d4d7dc; }
+      .vm-pos { background: #1e3a52; color: #7fb4e6; }
+      .vm-examples, .vm-extra, .vm-terms { border-top-color: #3a3f47; }
+      .vm-extra-row { color: #c8ccd2; }
+      .vm-spinner { border-color: #3a3f47; border-top-color: #6aa9e0; }
+      .vm-btn-close { background: #2c313a; color: #c8ccd2; }
+      .vm-btn-close:hover { background: #333a44; }
+      .vm-btn-speak { background: #24282e; color: #6aa9e0; border-color: #6aa9e0; }
+      .vm-btn-speak:hover { background: #2c313a; }
+      .vm-term { background: #1e3a52; color: #7fb4e6; border-color: #2c4a66; }
+      .vm-term:hover { background: #24466a; }
     `;
   }
 

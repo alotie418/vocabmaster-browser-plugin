@@ -21,7 +21,17 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup?.addListener(() => updateBadge());
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'dueRefresh') updateBadge(); });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'dueRefresh') { updateBadge(); maybeReviewReminder(); }
+});
+
+// Clicking the reminder notification opens the full-page practice view
+chrome.notifications?.onClicked.addListener((id) => {
+  if (id === 'vm-review-reminder') {
+    chrome.tabs.create({ url: chrome.runtime.getURL('practice.html') });
+    chrome.notifications.clear(id);
+  }
+});
 
 // The target page may have no content script (chrome:// pages, PDFs,
 // tabs opened before install) — swallow the rejection instead of leaking it
@@ -414,6 +424,42 @@ async function doRecordReview() {
   }
   count += 1;
   await chrome.storage.local.set({ dailyStats: { day: today, count, streak } });
+}
+
+// Once a day, at/after the chosen hour, notify if words are due and not yet reviewed today.
+// Driven by the hourly `dueRefresh` alarm (chrome.alarms persists across SW restarts).
+async function maybeReviewReminder() {
+  try {
+    if (!chrome.notifications) return;
+    const config = await getConfig();
+    if (config.reviewReminder !== 'on') return;
+    if (!config.apiUrl || !config.apiToken || !config.userName) return;
+
+    const hour = new Date().getHours();
+    let h = parseInt(config.reminderHour, 10);
+    if (Number.isNaN(h)) h = 20;              // don't let hour 0 fall into the falsy trap
+    const target = Math.min(23, Math.max(0, h));
+    if (hour < target) return;
+
+    const today = localDate();
+    const { lastReminderDay, dailyStats = {} } = await chrome.storage.local.get(['lastReminderDay', 'dailyStats']);
+    if (lastReminderDay === today) return;                     // already reminded today
+    if (dailyStats.day === today && (dailyStats.count || 0) > 0) return; // already reviewed today
+
+    const { total } = await dbGetWords(config, { due: new Date().toISOString(), limit: 1 });
+    if (!total) return;
+
+    chrome.notifications.create('vm-review-reminder', {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title: 'VocabMaster 复习提醒',
+      message: `今日还有 ${total} 个单词待复习，点击开始 →`,
+      priority: 1
+    });
+    await chrome.storage.local.set({ lastReminderDay: today });
+  } catch {
+    // reminders are best-effort
+  }
 }
 
 // Show the number of words due today on the toolbar icon.
