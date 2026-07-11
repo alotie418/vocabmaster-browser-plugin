@@ -1,6 +1,6 @@
 import {
   escapeHtml, renderWordList,
-  applyFlashcardMode, renderFlashcard,
+  applyFlashcardMode, createFlashcardSession,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard
 } from './lib/ui-shared.js';
 
@@ -15,6 +15,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
 
     if (tab.dataset.tab === 'library') loadWordLibrary();
+    if (tab.dataset.tab === 'flashcard') updateDueCount();
   });
 });
 
@@ -131,11 +132,15 @@ document.getElementById('csv-file-input').addEventListener('change', async (e) =
 });
 
 // ============================================================
-// Flashcard Practice
+// Flashcard Practice (spaced repetition)
 // ============================================================
-let flashcards = [];
-let cardIndex = 0;
-let isFlipped = false;
+const flashSession = createFlashcardSession({
+  notify: (m) => alert(m),
+  onComplete: ({ reviewed, mastered }) => {
+    alert(`本轮复习 ${reviewed} 个 · 已掌握 ${mastered}`);
+    updateDueCount();
+  }
+});
 
 document.getElementById('btn-start-practice').addEventListener('click', startPractice);
 
@@ -144,109 +149,54 @@ async function startPractice() {
   const area = document.getElementById('flashcard-area');
   const empty = document.getElementById('flashcard-empty');
 
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'GET_WORDS',
-      options: { sort: 'created_at.desc', limit: 500 }
-    });
+  // 'due' pulls only words scheduled for today; other modes fetch all and reshape client-side
+  const options = mode === 'due'
+    ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
+    : { sort: 'created_at.desc', limit: 500 };
 
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
     if (!response.ok || response.data.length === 0) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');
+      empty.innerHTML = mode === 'due'
+        ? '<p>今天没有到期需要复习的单词 🎉</p>'
+        : '<p>单词库为空，请先添加一些单词</p>';
       return;
     }
 
-    flashcards = applyFlashcardMode(response.data, mode);
-    if (flashcards.length === 0) {
+    const cards = mode === 'due' ? response.data : applyFlashcardMode(response.data, mode);
+    if (cards.length === 0) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');
+      empty.innerHTML = mode === 'difficult'
+        ? '<p>没有需要巩固的困难词 🎉</p>'
+        : '<p>没有符合当前模式的单词</p>';
       return;
     }
 
-    cardIndex = 0;
-    isFlipped = false;
     area.classList.remove('hidden');
     empty.classList.add('hidden');
-    renderCard();
+    flashSession.start(cards);
   } catch {
     document.getElementById('flashcard-empty').classList.remove('hidden');
     document.getElementById('flashcard-empty').innerHTML = '<p>无法加载单词</p>';
   }
 }
 
-function renderCard() {
-  renderFlashcard(flashcards[cardIndex], cardIndex, flashcards.length);
-  isFlipped = false;
+async function updateDueCount() {
+  const el = document.getElementById('due-count');
+  if (!el) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'GET_WORDS',
+      options: { due: new Date().toISOString(), limit: 1 }
+    });
+    if (resp.ok) {
+      el.textContent = resp.total > 0 ? `今日待复习 ${resp.total} 个` : '今日已复习完 ✓';
+    }
+  } catch {}
 }
-
-document.getElementById('flashcard').addEventListener('click', (e) => {
-  if (e.target.id === 'btn-card-speak') return;
-  toggleFlip();
-});
-
-document.getElementById('btn-card-speak').addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (flashcards.length > 0) speak(flashcards[cardIndex].word);
-});
-
-document.getElementById('btn-prev').addEventListener('click', prevCard);
-document.getElementById('btn-next').addEventListener('click', nextCard);
-
-document.querySelectorAll('.btn-mastery').forEach(btn => {
-  btn.addEventListener('click', async () => {
-    const mastery = parseInt(btn.dataset.mastery);
-    const card = flashcards[cardIndex];
-    chrome.runtime.sendMessage({ type: 'UPDATE_MASTERY', id: card.id, mastery });
-    card.mastery = mastery;
-    nextCard();
-  });
-});
-
-function toggleFlip() {
-  const el = document.getElementById('flashcard');
-  el.classList.toggle('flipped');
-  isFlipped = !isFlipped;
-}
-
-function prevCard() {
-  if (cardIndex > 0) {
-    cardIndex--;
-    renderCard();
-  }
-}
-
-function nextCard() {
-  if (cardIndex < flashcards.length - 1) {
-    cardIndex++;
-    renderCard();
-  } else {
-    alert('恭喜！已完成所有卡片！');
-  }
-}
-
-// Keyboard shortcuts
-document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  const flashcardArea = document.getElementById('flashcard-area');
-  if (flashcardArea.classList.contains('hidden')) return;
-
-  switch (e.key) {
-    case ' ':
-      e.preventDefault();
-      toggleFlip();
-      break;
-    case 'ArrowLeft':
-      prevCard();
-      break;
-    case 'ArrowRight':
-      nextCard();
-      break;
-    case 'p':
-    case 'P':
-      if (flashcards.length > 0) speak(flashcards[cardIndex].word);
-      break;
-  }
-});
 
 // ============================================================
 // Grammar Practice (Full-page version — shows all exercises)

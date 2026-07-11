@@ -37,9 +37,19 @@ worker/              Cloudflare Worker (vocabmaster-api) + D1 — the backend.
 ```
 
 Message types handled by the service worker: `TRANSLATE`, `TRANSLATE_SENTENCE`, `SAVE_WORD`,
-`GET_WORDS`, `UPDATE_MASTERY`, `DELETE_WORD`, `TEST_CONNECTION`, `IMPORT_WORDS`,
-`CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`. Responses are
-`{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
+`GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW`, `DELETE_WORD`, `TEST_CONNECTION`,
+`IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`.
+Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
+`ENRICH_PROGRESS` back.
+
+Spaced repetition (SRS): flashcard grading uses SM-2 (`lib/srs.js`, Anki 4-button
+again/hard/good/easy). Each grade computes the next schedule client-side and persists it via
+`UPDATE_REVIEW` → `dbUpdateWord`. The vocab row carries `due_date/interval/ease/reps/lapses/
+last_reviewed`; `mastery` is derived from interval for the library badge. The flashcard
+"今日到期" mode requests `GET_WORDS` with `due=<ISO now>` (Worker filters `due_date <= ?`,
+sorts `due_date.asc`); "今日待复习 N" comes from that query's `total`. The shared flashcard
+controller lives in `lib/ui-shared.js` (`createFlashcardSession`) and re-tests forgotten
+("again") cards later in the same session.
 
 Failed saves are queued in `chrome.storage.local` under `pendingSync` **only on network
 errors** (persistent API errors are surfaced to the user) and replayed after the next
@@ -107,20 +117,30 @@ CREATE TABLE vocab (
   examples TEXT,                -- JSON text; the Worker API speaks arrays
   context TEXT,
   freq_rank INTEGER,
-  mastery INTEGER DEFAULT 0,    -- 0=unknown, 1=fuzzy, 2=mastered
-  created_at TEXT NOT NULL      -- ISO string, set by the Worker
+  mastery INTEGER DEFAULT 0,    -- 0=unknown, 1=fuzzy, 2=mastered (derived from interval)
+  created_at TEXT NOT NULL,     -- ISO string, set by the Worker
+  -- SM-2 spaced repetition:
+  due_date TEXT,                -- ISO; new word defaults to created_at (due now)
+  "interval" INTEGER DEFAULT 0, -- days to next review (quote the identifier in SQL)
+  ease REAL DEFAULT 2.5,
+  reps INTEGER DEFAULT 0,
+  lapses INTEGER DEFAULT 0,
+  last_reviewed TEXT
 );
 CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
+CREATE INDEX idx_vocab_due ON vocab(user_id, due_date);
 ```
 
 The unique index enforces case-insensitive per-user dedup at the DB level; the Worker maps
-violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE /words`,
-`GET /words/exists`, `GET /words/incomplete`, `POST /words/batch` (INSERT OR IGNORE),
-`PATCH/DELETE /words/:id`, `GET /health`. Deploy with `npx wrangler deploy` from `worker/`;
-set the token with `npx wrangler secret put API_TOKEN`.
+violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE /words`
+(GET accepts `search/pos/freq/due/sort/limit/offset`), `GET /words/exists`,
+`GET /words/incomplete`, `POST /words/batch` (INSERT OR IGNORE), `PATCH/DELETE /words/:id`,
+`GET /health`. Deploy with `npx wrangler deploy` from `worker/`; set the token with
+`npx wrangler secret put API_TOKEN`.
 
-A one-time Supabase→Worker migration script lives at
-`scripts/migrate-supabase-to-worker.mjs` (kept for reference).
+Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference)
+and `scripts/migrate-add-srs.sql` (adds the SRS columns to a pre-SRS database; already applied
+to production).
 
 ## Safari (safari/VocabMaster)
 

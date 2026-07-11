@@ -13,7 +13,9 @@ const RESPONSE_HEADERS = {
 
 const WORD_FIELDS = [
   'word', 'phonetic', 'pos', 'translation', 'meaning_en',
-  'examples', 'context', 'freq_rank', 'mastery'
+  'examples', 'context', 'freq_rank', 'mastery',
+  // spaced-repetition scheduling
+  'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed'
 ];
 
 // Whitelist so the sort parameter can never inject SQL
@@ -22,7 +24,8 @@ const SORTS = {
   'created_at.asc': 'created_at ASC',
   'word.asc': 'word COLLATE NOCASE ASC',
   'mastery.asc': 'mastery ASC',
-  'freq_rank.desc': 'freq_rank DESC'
+  'freq_rank.desc': 'freq_rank DESC',
+  'due_date.asc': 'due_date ASC'
 };
 
 function json(data, status = 200) {
@@ -100,6 +103,13 @@ async function route(request, env) {
     else if (freq === 'medium') where.push('freq_rank BETWEEN 4 AND 6');
     else if (freq === 'low') where.push('freq_rank >= 7');
 
+    // due=<ISO timestamp> → only words scheduled at/before that moment (today's review queue)
+    const due = url.searchParams.get('due');
+    if (due) {
+      where.push('due_date <= ?');
+      params.push(due);
+    }
+
     const whereSql = where.join(' AND ');
     const orderBy = SORTS[url.searchParams.get('sort')] || SORTS['created_at.desc'];
     const limit = Math.min(parseInt(url.searchParams.get('limit')) || 5000, 5000);
@@ -176,7 +186,8 @@ async function route(request, env) {
     const params = [];
     for (const key of WORD_FIELDS) {
       if (key in fields) {
-        sets.push(`${key} = ?`);
+        // quote the identifier so reserved-ish names like "interval" are safe
+        sets.push(`"${key}" = ?`);
         params.push(key === 'examples' ? normalizeExamples(fields.examples) : fields[key]);
       }
     }
@@ -210,12 +221,39 @@ async function route(request, env) {
 function insertStmt(db, orIgnore = false) {
   return db.prepare(
     `INSERT ${orIgnore ? 'OR IGNORE ' : ''}INTO vocab
-     (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at,
+      due_date, "interval", ease, reps, lapses, last_reviewed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 }
 
+// These mirror lib/srs.js so mastery stays derived from the schedule. Kept in
+// sync by hand — the Worker bundles only worker/src, so it can't import lib/.
+function masteryFor(interval) {
+  return interval === 0 ? 0 : interval < 7 ? 1 : 2;
+}
+// A word imported/migrated with a mastery but no schedule: seed a plausible one
+// so it isn't dumped straight into today's queue as if never learned.
+function seedFromMastery(m) {
+  const n = m != null ? parseInt(m) : 0;
+  if (n >= 2) return { interval: 7, reps: 2 };
+  if (n === 1) return { interval: 1, reps: 1 };
+  return { interval: 0, reps: 0 };
+}
+function addDays(iso, days) {
+  const d = new Date(iso);
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
 function insertValues(id, w) {
+  const createdAt = w.created_at || new Date().toISOString();
+  // Prefer an explicit SRS interval; otherwise derive one from an imported mastery.
+  const seed = seedFromMastery(w.mastery);
+  const interval = w.interval != null ? Math.max(0, parseInt(w.interval)) : seed.interval;
+  const reps = w.reps != null ? parseInt(w.reps) : seed.reps;
+  // A fresh word (interval 0) is due now; a seeded word is due one interval out.
+  const dueDate = w.due_date || (interval > 0 ? addDays(createdAt, interval) : createdAt);
   return [
     id,
     w.user_id,
@@ -227,7 +265,13 @@ function insertValues(id, w) {
     normalizeExamples(w.examples),
     w.context || null,
     w.freq_rank ? parseInt(w.freq_rank) : null,
-    w.mastery ? parseInt(w.mastery) : 0,
-    w.created_at || new Date().toISOString()
+    masteryFor(interval), // keep mastery consistent with the schedule
+    createdAt,
+    dueDate,
+    interval,
+    w.ease != null ? Number(w.ease) : 2.5,
+    reps,
+    w.lapses != null ? parseInt(w.lapses) : 0,
+    w.last_reviewed || null
   ];
 }

@@ -142,6 +142,15 @@ async function handleMessage(message) {
       return { ok: true };
     }
 
+    case 'UPDATE_REVIEW': {
+      // message.fields = SRS state computed client-side by lib/srs.js
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      await dbUpdateWord(message.id, message.fields, config);
+      return { ok: true };
+    }
+
     case 'DELETE_WORD': {
       if (!config.apiUrl || !config.apiToken) {
         return { ok: false, error: '未配置 Worker API' };

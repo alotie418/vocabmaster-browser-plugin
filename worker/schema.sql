@@ -12,7 +12,25 @@ CREATE TABLE IF NOT EXISTS vocab (
   context TEXT,
   freq_rank INTEGER,
   mastery INTEGER DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- spaced-repetition scheduling (SM-2)
+  due_date TEXT,                 -- ISO; a new word defaults to created_at (due now)
+  "interval" INTEGER DEFAULT 0,  -- days until next review
+  ease REAL DEFAULT 2.5,
+  reps INTEGER DEFAULT 0,
+  lapses INTEGER DEFAULT 0,
+  last_reviewed TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_vocab_user ON vocab(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_vocab_due ON vocab(user_id, due_date);
+
+-- Migration for a database created before the SRS columns existed (see scripts/migrate-add-srs.sql):
+-- ALTER TABLE vocab ADD COLUMN due_date TEXT;
+-- ALTER TABLE vocab ADD COLUMN "interval" INTEGER DEFAULT 0;
+-- ALTER TABLE vocab ADD COLUMN ease REAL DEFAULT 2.5;
+-- ALTER TABLE vocab ADD COLUMN reps INTEGER DEFAULT 0;
+-- ALTER TABLE vocab ADD COLUMN lapses INTEGER DEFAULT 0;
+-- ALTER TABLE vocab ADD COLUMN last_reviewed TEXT;
+-- UPDATE vocab SET due_date = created_at WHERE due_date IS NULL;
+-- CREATE INDEX IF NOT EXISTS idx_vocab_due ON vocab(user_id, due_date);
