@@ -378,6 +378,61 @@ body {
   margin-bottom: 10px;
 }
 
+.btn-ex-speak,
+.btn-ctx-speak {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+  margin-right: 5px;
+  vertical-align: baseline;
+}
+
+/* Enrichment (词根 / 近义 / 助记) */
+.card-extra {
+  width: 100%;
+  text-align: left;
+}
+.vocab-extra {
+  border-top: 1px solid #eee;
+  padding-top: 12px;
+  margin-bottom: 4px;
+}
+.extra-row {
+  font-size: 13px;
+  color: #555;
+  margin-bottom: 5px;
+  line-height: 1.5;
+}
+.extra-label {
+  display: inline-block;
+  min-width: 34px;
+  color: #4A90D9;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+/* Context sentence on flashcard back */
+.card-context {
+  width: 100%;
+  text-align: left;
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  background: #f7f9fc;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #555;
+  line-height: 1.6;
+}
+.card-context .ctx-hl {
+  background: #fff3cd;
+  color: #b8860b;
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
 .flashcard-nav {
   display: flex;
   justify-content: center;

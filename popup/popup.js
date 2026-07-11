@@ -1,6 +1,6 @@
 import { getConfig, saveConfig } from '../lib/storage.js';
 import {
-  escapeHtml, renderWordList,
+  escapeHtml, enrichmentHtml, examplesHtml, renderWordList,
   applyFlashcardMode, createFlashcardSession,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard
 } from '../lib/ui-shared.js';
@@ -120,17 +120,8 @@ function renderTranslateResult(data, container, alreadySaved) {
   // freq_rank comes straight from Gemini output — coerce before inserting into HTML
   const freqRank = Number(data.freq_rank) || 0;
   const freqClass = freqRank && freqRank <= 3 ? 'freq-common' : freqRank && freqRank <= 6 ? 'freq-medium' : 'freq-rare';
-  let examplesHtml = '';
-  if (data.examples && data.examples.length > 0) {
-    examplesHtml = '<div class="result-examples">' +
-      data.examples.map(ex => `
-        <div class="example-item">
-          <div class="example-en">${escapeHtml(ex.en)}</div>
-          <div class="example-zh">${escapeHtml(ex.zh)}</div>
-        </div>
-      `).join('') +
-      '</div>';
-  }
+  const exHtml = data.examples && data.examples.length
+    ? `<div class="result-examples">${examplesHtml(data.examples)}</div>` : '';
 
   container.innerHTML = `
     <div>
@@ -143,13 +134,17 @@ function renderTranslateResult(data, container, alreadySaved) {
     </div>
     <div class="result-translation">${escapeHtml(data.translation)}</div>
     <div class="result-meaning">${escapeHtml(data.meaning_en || '')}</div>
-    ${examplesHtml}
+    ${enrichmentHtml(data)}
+    ${exHtml}
     <div class="result-actions">
       <button class="btn-save" id="btn-save-word"${alreadySaved ? ' disabled' : ''}>${alreadySaved ? '已在词库 ✓' : '保存'}</button>
       <button class="btn-speak" id="btn-speak-word">发音</button>
     </div>
   `;
 
+  container.querySelectorAll('.btn-ex-speak').forEach(btn => {
+    btn.addEventListener('click', () => speak(data.examples[btn.dataset.ex].en));
+  });
   document.getElementById('btn-speak-word').addEventListener('click', () => speak(data.word));
   document.getElementById('btn-save-word').addEventListener('click', async () => {
     const btn = document.getElementById('btn-save-word');

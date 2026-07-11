@@ -96,7 +96,7 @@ async function handleMessage(message) {
       }
       const context = message.context || '';
       // Same word in the same context → reuse cached result, saving Gemini quota
-      const cacheKey = `${message.word.toLowerCase()}\u0000${context.slice(0, 120)}`;
+      const cacheKey = `v2\u0000${message.word.toLowerCase()}\u0000${context.slice(0, 120)}`;
       let data = await cacheGet(cacheKey);
       if (!data) {
         data = await callGemini(message.word, context, config.geminiKey);
@@ -219,6 +219,9 @@ async function handleMessage(message) {
               freq_rank: w.freq_rank || data.freq_rank,
               examples: w.examples || data.examples || null,
               context: w.context || null,
+              synonyms: data.synonyms || null,
+              root: data.root || null,
+              mnemonic: data.mnemonic || null,
               mastery: w.mastery || 0
             };
             enrichCount++;
@@ -281,7 +284,11 @@ async function handleMessage(message) {
             translation: word.translation || data.translation,
             meaning_en: word.meaning_en || data.meaning_en,
             freq_rank: word.freq_rank || data.freq_rank,
-            examples: data.examples || word.examples
+            examples: data.examples || word.examples,
+            // backfill enrichment (packed into notes by the Worker)
+            synonyms: data.synonyms || null,
+            root: data.root || null,
+            mnemonic: data.mnemonic || null
           }, config);
           enriched++;
         } catch {}

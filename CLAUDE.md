@@ -125,11 +125,19 @@ CREATE TABLE vocab (
   ease REAL DEFAULT 2.5,
   reps INTEGER DEFAULT 0,
   lapses INTEGER DEFAULT 0,
-  last_reviewed TEXT
+  last_reviewed TEXT,
+  notes TEXT                    -- JSON { synonyms:[], root, mnemonic }; the Worker
+                                -- packs these on write and unpacks to top-level on read
 );
 CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
 CREATE INDEX idx_vocab_due ON vocab(user_id, due_date);
 ```
+
+Word cards carry enrichment: Gemini returns `synonyms` / `root` (词根词缀) / `mnemonic`
+(中文助记). These are packed into the single `notes` JSON column (`packNotes` /
+`rowToWord` in the Worker; PATCH rewrites `notes` when any enrichment field is present, so
+ENRICH/补全 can backfill them). Flashcard backs also show the saved `context` sentence with
+the word highlighted (`highlightWord`), and every example has a read-aloud button.
 
 The unique index enforces case-insensitive per-user dedup at the DB level; the Worker maps
 violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE /words`
@@ -138,9 +146,9 @@ violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE
 `GET /health`. Deploy with `npx wrangler deploy` from `worker/`; set the token with
 `npx wrangler secret put API_TOKEN`.
 
-Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference)
-and `scripts/migrate-add-srs.sql` (adds the SRS columns to a pre-SRS database; already applied
-to production).
+Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference),
+`scripts/migrate-add-srs.sql` (SRS columns), and `scripts/migrate-add-notes.sql` (enrichment
+`notes` column). The two SQL migrations are already applied to production.
 
 ## Safari (safari/VocabMaster)
 
