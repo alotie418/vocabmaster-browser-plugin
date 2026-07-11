@@ -37,11 +37,16 @@ worker/              Cloudflare Worker (vocabmaster-api) + D1 — the backend.
 ```
 
 Message types handled by the service worker: `TRANSLATE`, `TRANSLATE_SENTENCE`, `SAVE_WORD`,
-`GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW`, `DELETE_WORD`, `TEST_CONNECTION`,
-`IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`, `JUDGE_SENTENCE`,
-`GET_DAILY_STATS` (today's review count + streak), `GET_VOCAB_SET` (light word list for
-on-page highlighting). Responses are `{ ok, data?/error? }`. Long tasks broadcast
-`IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
+`GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW`, `UPDATE_WORD` (user edit of a word's
+fields — not a review, so it does NOT touch dailyStats/badge), `DELETE_WORD`,
+`TEST_CONNECTION`, `IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`,
+`JUDGE_SENTENCE`, `GET_DAILY_STATS` (today's review count + streak), `GET_VOCAB_SET` (light
+word list for on-page highlighting). Responses are `{ ok, data?/error? }`. Long tasks
+broadcast `IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
+
+The library list (`renderWordList` in `lib/ui-shared.js`) opens a detail+edit modal on row
+click (`openWordDetail`): view full fields, edit translation/meaning_en/pos/examples and a
+free-text personal `note`, saved via `UPDATE_WORD`.
 
 Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 语法 / 数据.
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写. Pure question
@@ -147,8 +152,10 @@ CREATE TABLE vocab (
   reps INTEGER DEFAULT 0,
   lapses INTEGER DEFAULT 0,
   last_reviewed TEXT,
-  notes TEXT                    -- JSON { synonyms:[], root, mnemonic }; the Worker
+  notes TEXT,                   -- JSON { synonyms:[], root, mnemonic }; the Worker
                                 -- packs these on write and unpacks to top-level on read
+  note TEXT                     -- free-text personal note (flat, PATCH-only; kept
+                                -- separate from `notes` so packNotes can't clobber it)
 );
 CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
 CREATE INDEX idx_vocab_due ON vocab(user_id, due_date);

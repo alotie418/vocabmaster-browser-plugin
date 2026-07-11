@@ -15,7 +15,9 @@ const WORD_FIELDS = [
   'word', 'phonetic', 'pos', 'translation', 'meaning_en',
   'examples', 'context', 'freq_rank', 'mastery',
   // spaced-repetition scheduling
-  'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed'
+  'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed',
+  // free-text personal note (flat column; PATCH-only, never inserted)
+  'note'
 ];
 
 // Whitelist so the sort parameter can never inject SQL

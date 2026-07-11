@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS vocab (
   reps INTEGER DEFAULT 0,
   lapses INTEGER DEFAULT 0,
   last_reviewed TEXT,
-  notes TEXT                     -- JSON: { synonyms:[], root, mnemonic } enrichment
+  notes TEXT,                    -- JSON: { synonyms:[], root, mnemonic } enrichment
+  note TEXT                      -- free-text personal note (flat, singular; never packed)
 );
 CREATE INDEX IF NOT EXISTS idx_vocab_user ON vocab(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
