@@ -54,11 +54,28 @@
         <option value="medium">中频 (4-6)</option>
         <option value="low">低频 (7+)</option>
       </select>
+      <select id="library-filter-mastery">
+        <option value="">全部掌握度</option>
+        <option value="0">不会</option>
+        <option value="1">学习中</option>
+        <option value="2">已掌握</option>
+      </select>
       <select id="library-filter-tag">
         <option value="">全部标签</option>
       </select>
+      <button id="btn-bulk-mode" class="btn-secondary btn-sm">批量</button>
+    </div>
+    <div id="bulk-bar" class="bulk-bar hidden">
+      <label class="bulk-all"><input type="checkbox" id="bulk-select-all"> 全选</label>
+      <span id="bulk-count">已选 0</span>
+      <input type="text" id="bulk-tag-input" placeholder="标签名">
+      <button id="btn-bulk-tag" class="btn-secondary btn-sm">打标签</button>
+      <button id="btn-bulk-untag" class="btn-secondary btn-sm">移标签</button>
+      <button id="btn-bulk-reset" class="btn-secondary btn-sm">重置进度</button>
+      <button id="btn-bulk-delete" class="btn-danger btn-sm">删除</button>
     </div>
     <div id="word-list" class="word-list"></div>
+    <button id="btn-load-more" class="btn-secondary btn-sm btn-load-more hidden">加载更多</button>
     <div id="library-status" class="status-bar"></div>
     <div id="enrich-bar" class="enrich-bar hidden">
       <span id="enrich-info"></span>
@@ -179,6 +196,10 @@
       <label>
         <span>每日复习上限（0 = 不限）</span>
         <input type="number" id="set-dailyReviewLimit" min="0" step="10" placeholder="60">
+      </label>
+      <label>
+        <span>每日新词数量（0 = 不限）</span>
+        <input type="number" id="set-dailyNewLimit" min="0" step="5" placeholder="20">
       </label>
       <label>
         <span>主题</span>

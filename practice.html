@@ -14,17 +14,24 @@
   </header>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="library">单词库</button>
+    <button class="tab active" data-tab="today">今日</button>
+    <button class="tab" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡练习</button>
     <button class="tab" data-tab="quiz">测验</button>
     <button class="tab" data-tab="pronounce">发音</button>
+    <button class="tab" data-tab="reading">阅读</button>
     <button class="tab" data-tab="grammar">语法练习</button>
     <button class="tab" data-tab="stats">数据</button>
   </nav>
 
   <main class="container">
+    <!-- 今日 Tab -->
+    <section id="tab-today" class="tab-panel active">
+      <div id="today-area" class="today-area"></div>
+    </section>
+
     <!-- 单词库 Tab -->
-    <section id="tab-library" class="tab-panel active">
+    <section id="tab-library" class="tab-panel">
       <div class="library-controls">
         <input type="text" id="library-search" placeholder="搜索单词...">
         <select id="library-sort">
@@ -47,13 +54,30 @@
           <option value="medium">中频 (4-6)</option>
           <option value="low">低频 (7+)</option>
         </select>
+        <select id="library-filter-mastery">
+          <option value="">全部掌握度</option>
+          <option value="0">不会</option>
+          <option value="1">学习中</option>
+          <option value="2">已掌握</option>
+        </select>
         <select id="library-filter-tag">
           <option value="">全部标签</option>
         </select>
+        <button id="btn-bulk-mode" class="btn-secondary btn-sm">批量</button>
         <button id="btn-import-csv" class="btn-secondary btn-sm">导入 CSV</button>
         <input type="file" id="csv-file-input" accept=".csv" style="display:none;">
       </div>
+      <div id="bulk-bar" class="bulk-bar hidden">
+        <label class="bulk-all"><input type="checkbox" id="bulk-select-all"> 全选</label>
+        <span id="bulk-count">已选 0</span>
+        <input type="text" id="bulk-tag-input" placeholder="标签名">
+        <button id="btn-bulk-tag" class="btn-secondary btn-sm">打标签</button>
+        <button id="btn-bulk-untag" class="btn-secondary btn-sm">移标签</button>
+        <button id="btn-bulk-reset" class="btn-secondary btn-sm">重置进度</button>
+        <button id="btn-bulk-delete" class="btn-danger btn-sm">删除</button>
+      </div>
       <div id="word-list" class="word-list"></div>
+      <button id="btn-load-more" class="btn-secondary btn-sm btn-load-more hidden">加载更多</button>
       <div id="library-status" class="status-bar"></div>
       <div id="import-status" class="status-bar hidden"></div>
     </section>
@@ -122,6 +146,8 @@
           <option value="cn2en">看中文选英文</option>
           <option value="en2cn">看英文选中文</option>
           <option value="spell">听音拼写</option>
+          <option value="cloze">例句填空</option>
+          <option value="dict">听写整句</option>
         </select>
         <select id="quiz-scope">
           <option value="due">今日到期</option>
@@ -182,6 +208,24 @@
     <!-- 数据 Tab -->
     <section id="tab-stats" class="tab-panel">
       <div id="stats-area" class="stats-area"></div>
+    </section>
+
+    <!-- 阅读 Tab -->
+    <section id="tab-reading" class="tab-panel">
+      <div class="reading-intro">粘贴一段英文文章，自动找出词库里没有的生词，AI 给出释义后可勾选入库。</div>
+      <textarea id="reading-input" rows="8" placeholder="在此粘贴英文文章..."></textarea>
+      <div class="reading-controls">
+        <button id="btn-analyze-article" class="btn-primary btn-sm">提取生词</button>
+        <span id="reading-status" class="status-bar"></span>
+      </div>
+      <div id="reading-results" class="reading-results hidden">
+        <div class="reading-toolbar">
+          <label class="bulk-all"><input type="checkbox" id="reading-select-all" checked> 全选</label>
+          <input type="text" id="reading-tag" placeholder="标签（可选）">
+          <button id="btn-save-article-words" class="btn-primary btn-sm">入库所选</button>
+        </div>
+        <div id="reading-list" class="reading-list"></div>
+      </div>
     </section>
 
     <!-- 语法练习 Tab -->
