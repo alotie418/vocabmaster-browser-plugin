@@ -637,7 +637,10 @@ async function processEnrichBatch() {
       return;
     }
 
-    const batch = pending.slice(0, 12);
+    // Fit ~48s of work into each 1-minute tick: 12 words on Gemini (4s pacing,
+    // stays under its 15 req/min free tier), ~32 on looser providers (1.5s).
+    const batchSize = Math.max(1, Math.floor(48000 / aiDelayMs(config)));
+    const batch = pending.slice(0, batchSize);
     let done = Math.max(0, enrichState.total - pending.length);
     for (const word of batch) {
       broadcast({
