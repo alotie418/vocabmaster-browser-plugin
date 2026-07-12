@@ -171,8 +171,30 @@
         <input type="text" id="set-apiToken" placeholder="部署 Worker 时设置的令牌">
       </label>
       <label>
+        <span>AI 模型提供商</span>
+        <select id="set-aiProvider">
+          <option value="gemini">Google Gemini</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="moonshot">Kimi (Moonshot)</option>
+          <option value="qwen">通义千问 (阿里)</option>
+          <option value="custom">自定义 OpenAI 兼容接口</option>
+        </select>
+      </label>
+      <label id="row-geminiKey">
         <span>Gemini API Key</span>
         <input type="text" id="set-geminiKey" placeholder="AIza...">
+      </label>
+      <label id="row-aiBaseUrl" class="hidden">
+        <span>接口地址 (baseURL)</span>
+        <input type="url" id="set-aiBaseUrl" placeholder="https://api.deepseek.com/v1">
+      </label>
+      <label id="row-aiModel" class="hidden">
+        <span>模型名称</span>
+        <input type="text" id="set-aiModel" placeholder="如 gemini-2.5-flash / deepseek-chat">
+      </label>
+      <label id="row-aiApiKey" class="hidden">
+        <span>模型 API Key</span>
+        <input type="text" id="set-aiApiKey" placeholder="sk-...（本地 Ollama 可留空）">
       </label>
       <label>
         <span>用户名</span>
