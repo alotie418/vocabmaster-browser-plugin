@@ -146,13 +146,33 @@ stripped before lookup.
 
 ## Tech Stack & Key APIs
 
-- **AI**: Gemini 2.5 Flash via Google AI Studio REST API:
-  `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={API_KEY}`
-  - All calls set `generationConfig.thinkingConfig.thinkingBudget = 0` (thinking off).
-  - Response parsing must skip thought parts: `parts.find(p => p.text !== undefined && !p.thought)`,
+- **AI**: pluggable provider layer in `lib/gemini.js` — `requestAI` routes every `call*`
+  function (all take the full `config` object) to one of two protocols:
+  - **Gemini native** (default, `aiProvider: 'gemini'`):
+    `POST https://generativelanguage.googleapis.com/v1beta/models/{aiModel}:generateContent?key={geminiKey}`,
+    model switchable via `aiModel` (default `gemini-2.5-flash`).
+    Flash models set `generationConfig.thinkingConfig.thinkingBudget = 0` (thinking off);
+    pro models can't disable thinking so the config is omitted for them.
+    Response parsing must skip thought parts: `parts.find(p => p.text !== undefined && !p.thought)`,
     and check `finishReason === 'MAX_TOKENS'` and HTTP 429.
+  - **OpenAI-compatible** (`aiProvider: deepseek|moonshot|qwen|custom`):
+    `POST {aiBaseUrl}/chat/completions` with `Bearer {aiApiKey}` (key optional — local
+    Ollama), body `{model, messages, temperature, max_tokens}`. Checks
+    `finish_reason === 'length'`, strips a leading `<think>` block (reasoning models).
+    `AI_PRESETS` (exported, used by the settings form) prefills Gemini / DeepSeek / Kimi /
+    通义千问; `custom` covers OpenAI, Claude (OpenAI-compat layer), GLM, OpenRouter, Ollama.
+    Preset hosts are in manifest `host_permissions`; custom endpoints get a runtime
+    `chrome.permissions.request` (against `optional_host_permissions`) when settings save.
   - Prompts request strict JSON (no markdown fences) with fields:
     `word / phonetic / pos / translation / meaning_en / freq_rank / examples[{en,zh}]`.
+  - Batch pacing via `aiDelayMs(config)`: 4s for Gemini free tier, 1.5s otherwise.
+  - `hasAIConfig(config)` (lib/storage.js) is the "AI is usable" gate; the translation
+    cache key includes the active model so switching providers never serves stale entries.
+  - Only ONE provider is active at a time (the settings dropdown). The popup keeps
+    per-provider credential memory in `chrome.storage.sync` `aiProfiles` (popup-only
+    convenience — switching restores each provider's own base/model/key); the flat
+    `aiBaseUrl/aiModel/aiApiKey` always hold the ACTIVE provider's values, which is all
+    the service worker reads.
 - **Database**: Cloudflare D1 (SQLite) behind a Cloudflare Worker (`worker/`), free tier
   (5GB, 5M reads/day, 100K writes/day, never pauses). The Worker authenticates every request
   with `Authorization: Bearer <API_TOKEN>` (a wrangler secret). D1 database name:
@@ -167,8 +187,12 @@ stripped before lookup.
 |-----|---------|
 | `apiUrl` | Worker URL, e.g. `https://vocabmaster-api.xxx.workers.dev` |
 | `apiToken` | Must match the Worker's `API_TOKEN` secret |
-| `geminiKey` | Gemini API Key (`AIza...`) |
+| `geminiKey` | Gemini API Key (`AIza...`), used when `aiProvider` is `gemini` |
 | `userName` | User identifier, used as `user_id` in D1 |
+| `aiProvider` | `gemini` (default) / `deepseek` / `moonshot` / `qwen` / `custom` |
+| `aiBaseUrl` | OpenAI-compatible endpoint base, e.g. `https://api.deepseek.com/v1` (non-gemini) |
+| `aiModel` | Model name for either protocol, e.g. `gemini-2.5-flash` (gemini default) / `deepseek-chat` |
+| `aiApiKey` | Key for the OpenAI-compatible endpoint (optional for local Ollama) |
 | `selectionTrigger` | Selection-translation mode: `auto` (default) / `icon` / `off` |
 | `highlightSaved` | Web highlight of saved words: `off` (default) / `on` |
 | `dailyReviewLimit` | Max due cards per review session, string; `'60'` default, `'0'` = unlimited |

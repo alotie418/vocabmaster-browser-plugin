@@ -1,4 +1,5 @@
 import { getConfig, saveConfig } from '../lib/storage.js';
+import { AI_PRESETS } from '../lib/gemini.js';
 import {
   escapeHtml, enrichmentHtml, examplesHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
@@ -32,7 +33,54 @@ chrome.storage.local.get('lastTab', ({ lastTab }) => {
 // ============================================================
 // Settings Tab
 // ============================================================
-const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'selectionTrigger', 'highlightSaved', 'dailyReviewLimit', 'dailyNewLimit', 'theme', 'reviewReminder', 'reminderHour'];
+const settingsFields = ['apiUrl', 'apiToken', 'geminiKey', 'userName', 'aiProvider', 'aiBaseUrl', 'aiModel', 'aiApiKey', 'selectionTrigger', 'highlightSaved', 'dailyReviewLimit', 'dailyNewLimit', 'theme', 'reviewReminder', 'reminderHour'];
+
+// Show the fields the selected AI provider actually needs. The model name
+// applies to every provider (gemini included — e.g. switch to gemini-2.5-pro).
+function syncAIFields() {
+  const p = document.getElementById('set-aiProvider').value;
+  document.getElementById('row-geminiKey').classList.toggle('hidden', p !== 'gemini');
+  document.getElementById('row-aiModel').classList.remove('hidden');
+  ['aiBaseUrl', 'aiApiKey'].forEach(k => {
+    document.getElementById(`row-${k}`).classList.toggle('hidden', p === 'gemini');
+  });
+  if (p === 'gemini' && !document.getElementById('set-aiModel').value.trim()) {
+    document.getElementById('set-aiModel').value = AI_PRESETS.gemini.model;
+  }
+}
+
+// Per-provider credential memory: each provider keeps its own endpoint/model/key
+// so five configured providers survive switching back and forth. The flat
+// aiBaseUrl/aiModel/aiApiKey config stays the ACTIVE provider's values — the
+// service worker never needs to know about profiles. (geminiKey has its own
+// field and is untouched by switching.)
+let aiProfiles = {};
+let lastProvider = null;
+
+function captureProfile(provider) {
+  if (!provider) return;
+  aiProfiles[provider] = {
+    base: document.getElementById('set-aiBaseUrl').value.trim(),
+    model: document.getElementById('set-aiModel').value.trim(),
+    key: document.getElementById('set-aiApiKey').value.trim()
+  };
+}
+
+function applyProfile(provider) {
+  const preset = AI_PRESETS[provider] || {};
+  const prof = aiProfiles[provider] || {};
+  document.getElementById('set-aiBaseUrl').value = prof.base || preset.base || '';
+  document.getElementById('set-aiModel').value = prof.model || preset.model || '';
+  document.getElementById('set-aiApiKey').value = prof.key || '';
+}
+
+document.getElementById('set-aiProvider').addEventListener('change', () => {
+  const p = document.getElementById('set-aiProvider').value;
+  captureProfile(lastProvider);  // remember what was typed for the previous one
+  applyProfile(p);               // restore this provider's saved config (or preset)
+  lastProvider = p;
+  syncAIFields();
+});
 
 async function loadSettings() {
   const config = await getConfig();
@@ -40,6 +88,12 @@ async function loadSettings() {
     const el = document.getElementById(`set-${key}`);
     if (el) el.value = config[key] || '';
   });
+  const { aiProfiles: stored = {} } = await chrome.storage.sync.get('aiProfiles');
+  aiProfiles = stored;
+  lastProvider = document.getElementById('set-aiProvider').value || 'gemini';
+  // the active flat config is the freshest copy of its provider's profile
+  captureProfile(lastProvider);
+  syncAIFields();
 }
 
 document.getElementById('btn-save-settings').addEventListener('click', async () => {
@@ -47,7 +101,27 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
   settingsFields.forEach(key => {
     obj[key] = document.getElementById(`set-${key}`).value.trim();
   });
+
+  // A non-preset endpoint needs a runtime host permission so the service
+  // worker's fetch isn't CORS-blocked (presets ship in the manifest). Ask
+  // first — permissions.request must run inside this click gesture.
+  if (obj.aiProvider && obj.aiProvider !== 'gemini' && obj.aiBaseUrl) {
+    try {
+      const origin = new URL(obj.aiBaseUrl).origin + '/*';
+      const granted = await chrome.permissions.contains({ origins: [origin] });
+      if (!granted) {
+        const ok = await chrome.permissions.request({ origins: [origin] });
+        if (!ok) showToast('未授予接口域名权限，该模型可能无法访问');
+      }
+    } catch {
+      showToast('接口地址格式不正确');
+    }
+  }
+
   await saveConfig(obj);
+  // persist per-provider credential memory alongside the active config
+  captureProfile(obj.aiProvider || 'gemini');
+  await chrome.storage.sync.set({ aiProfiles });
   showToast('设置已保存');
 });
 
@@ -65,9 +139,9 @@ document.getElementById('btn-test-connection').addEventListener('click', async (
       statusEl.classList.add('error');
       let msg = '';
       if (response.gemini) {
-        msg += 'Gemini: ✓ 正常\n';
+        msg += 'AI 模型: ✓ 正常\n';
       } else {
-        msg += `Gemini: ✗ ${response.geminiError || '失败'}\n`;
+        msg += `AI 模型: ✗ ${response.geminiError || '失败'}\n`;
       }
       if (response.db) {
         msg += '数据库: ✓ 正常';

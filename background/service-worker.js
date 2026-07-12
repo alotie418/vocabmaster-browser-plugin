@@ -1,6 +1,9 @@
-import { getConfig, isConfigured } from '../lib/storage.js';
+import { getConfig, isConfigured, hasAIConfig } from '../lib/storage.js';
 import { STOPWORDS } from '../lib/stopwords.js';
-import { callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge, callGeminiArticle } from '../lib/gemini.js';
+import {
+  callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge, callGeminiArticle,
+  aiDelayMs
+} from '../lib/gemini.js';
 import {
   dbSaveWord, dbGetWords, dbUpdateWord,
   dbUpdateMastery, dbDeleteWord, dbBatchSave, dbBulkWords,
@@ -77,7 +80,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       // Can't get context from some pages
     }
 
-    const data = await callGemini(word, context, config.geminiKey);
+    const data = await callGemini(word, context, config);
     data.context = context;
     const result = await saveWordWithFallback(data, config);
 
@@ -108,15 +111,17 @@ async function handleMessage(message) {
 
   switch (message.type) {
     case 'TRANSLATE': {
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
       const context = message.context || '';
-      // Same word in the same context → reuse cached result, saving Gemini quota
-      const cacheKey = `v2\u0000${message.word.toLowerCase()}\u0000${context.slice(0, 120)}`;
+      // Same word in the same context and model → reuse cached result, saving quota.
+      // The model is part of the key so switching providers never serves stale output.
+      const modelTag = (config.aiModel || '').trim() || 'gemini-2.5-flash';
+      const cacheKey = `v3\u0000${modelTag}\u0000${message.word.toLowerCase()}\u0000${context.slice(0, 120)}`;
       let data = await cacheGet(cacheKey);
       if (!data) {
-        data = await callGemini(message.word, context, config.geminiKey);
+        data = await callGemini(message.word, context, config);
         await cachePut(cacheKey, data);
       }
 
@@ -129,10 +134,10 @@ async function handleMessage(message) {
     }
 
     case 'TRANSLATE_SENTENCE': {
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
-      const data = await callGeminiSentence(message.sentence, config.geminiKey);
+      const data = await callGeminiSentence(message.sentence, config);
       return { ok: true, data };
     }
 
@@ -242,13 +247,13 @@ async function handleMessage(message) {
       let geminiError = '';
       let dbError = '';
 
-      if (config.geminiKey) {
+      if (hasAIConfig(config)) {
         try {
-          await callGemini('hello', '', config.geminiKey);
+          await callGemini('hello', '', config);
           geminiOk = true;
         } catch (e) { geminiError = e.message; }
       } else {
-        geminiError = '未填写 API Key';
+        geminiError = '未配置 AI 模型';
       }
 
       if (config.apiUrl && config.apiToken) {
@@ -276,7 +281,7 @@ async function handleMessage(message) {
         const needsEnrich = !w.translation || !w.meaning_en || !w.examples;
 
         // skipEnrich: caller saves fast and lets the background enrich queue backfill
-        if (needsEnrich && config.geminiKey && !message.skipEnrich) {
+        if (needsEnrich && hasAIConfig(config) && !message.skipEnrich) {
           broadcast({
             type: 'IMPORT_PROGRESS',
             current: i + 1,
@@ -286,7 +291,7 @@ async function handleMessage(message) {
           });
 
           try {
-            const data = await callGemini(w.word, '', config.geminiKey);
+            const data = await callGemini(w.word, '', config);
             // Merge: keep existing CSV data, fill in missing fields from Gemini
             w = {
               word: w.word,
@@ -308,9 +313,9 @@ async function handleMessage(message) {
             // Gemini failed for this word, save what we have
           }
 
-          // Rate limit: wait 4s between Gemini calls
+          // Rate limit between AI calls (provider-dependent)
           if (i < words.length - 1 && needsEnrich) {
-            await new Promise(r => setTimeout(r, 4000));
+            await new Promise(r => setTimeout(r, aiDelayMs(config)));
           }
         }
 
@@ -340,8 +345,8 @@ async function handleMessage(message) {
     case 'ENRICH_WORDS': {
       // Kick off the alarm-driven enrich queue (survives service-worker restarts;
       // each tick re-derives the remaining incomplete words from the API).
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
       const incomplete = await dbGetIncompleteWords(config);
       if (incomplete.length === 0) {
@@ -373,8 +378,8 @@ async function handleMessage(message) {
 
     case 'ENRICH_ONE': {
       // Re-generate one word's AI data from the detail modal
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
       const w = message.word || {};
       if (!w.id || !w.word) return { ok: false, error: '缺少单词数据' };
@@ -394,22 +399,22 @@ async function handleMessage(message) {
 
     case 'ANALYZE_ARTICLE': {
       // 阅读 tab: lemmatize/filter/translate candidate words from an article
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
       const words = (message.words || []).slice(0, 120); // 3 batches max per article
       const excerpt = (message.excerpt || '').slice(0, 1500);
       const picked = [];
       const seen = new Set();
       for (let i = 0; i < words.length; i += 40) {
-        if (i > 0) await new Promise(r => setTimeout(r, 4000)); // Gemini rate limit
+        if (i > 0) await new Promise(r => setTimeout(r, aiDelayMs(config))); // provider rate limit
         broadcast({
           type: 'ANALYZE_PROGRESS',
           current: Math.min(i + 40, words.length),
           total: words.length
         });
         try {
-          const items = await callGeminiArticle(words.slice(i, i + 40), excerpt, config.geminiKey);
+          const items = await callGeminiArticle(words.slice(i, i + 40), excerpt, config);
           for (const it of items) {
             const key = (it.word || '').toLowerCase().trim();
             if (key && !seen.has(key)) { seen.add(key); picked.push(it); }
@@ -422,8 +427,8 @@ async function handleMessage(message) {
     }
 
     case 'GENERATE_GRAMMAR': {
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
       let wordList = [];
       try {
@@ -435,7 +440,7 @@ async function handleMessage(message) {
       // Shuffle and pick 8 words
       const shuffled = wordList.sort(() => Math.random() - 0.5);
       const sample = shuffled.slice(0, Math.min(8, shuffled.length));
-      const exercises = await callGeminiGrammar(sample, message.exerciseType || 'mixed', config.geminiKey);
+      const exercises = await callGeminiGrammar(sample, message.exerciseType || 'mixed', config);
       return { ok: true, data: exercises };
     }
 
@@ -445,10 +450,10 @@ async function handleMessage(message) {
     }
 
     case 'JUDGE_SENTENCE': {
-      if (!config.geminiKey) {
-        return { ok: false, error: '请先配置 Gemini API Key' };
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
       }
-      const result = await callGeminiJudge(message.sentence, message.requirement, config.geminiKey);
+      const result = await callGeminiJudge(message.sentence, message.requirement, config);
       return { ok: true, data: result };
     }
 
@@ -583,7 +588,7 @@ async function updateBadge() {
 // ============================================================
 // Fetch Gemini data for one word and PATCH it, keeping existing values.
 async function enrichOneWord(word, config) {
-  const data = await callGemini(word.word, word.context || '', config.geminiKey);
+  const data = await callGemini(word.word, word.context || '', config);
   const fields = {
     phonetic: word.phonetic || data.phonetic,
     pos: word.pos || data.pos,
@@ -647,7 +652,7 @@ async function processEnrichBatch() {
       } catch {
         failed[word.id] = (failed[word.id] || 0) + 1;
       }
-      await new Promise(r => setTimeout(r, 4000)); // Gemini rate limit
+      await new Promise(r => setTimeout(r, aiDelayMs(config))); // provider rate limit
     }
     await chrome.storage.local.set({ enrichState: { ...enrichState, done, failed } });
   } finally {
