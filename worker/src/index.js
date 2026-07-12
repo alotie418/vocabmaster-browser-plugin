@@ -157,6 +157,16 @@ async function route(request, env) {
       where.push('due_date <= ?');
       params.push(due);
     }
+    // state=new|review → Anki-style split: a word is "new" until its first review
+    const state = url.searchParams.get('state');
+    if (state === 'new') where.push('last_reviewed IS NULL');
+    else if (state === 'review') where.push('last_reviewed IS NOT NULL');
+    // mastery=0|1|2 → filter by derived mastery level
+    const masteryParam = url.searchParams.get('mastery');
+    if (['0', '1', '2'].includes(masteryParam)) {
+      where.push('mastery = ?');
+      params.push(parseInt(masteryParam));
+    }
     // tag=<name> → only words carrying that tag (delimiter-wrapped LIKE)
     const rawTag = url.searchParams.get('tag');
     if (rawTag) {
@@ -232,6 +242,54 @@ async function route(request, env) {
       results.forEach(r => { if (r.meta.changes > 0) saved++; });
     }
     return json({ saved, skipped: words.length - saved });
+  }
+
+  if (path === '/words/bulk' && method === 'POST') {
+    const { user_id, ids, action, tag } = await request.json();
+    if (!user_id || !Array.isArray(ids) || ids.length === 0) {
+      return json({ error: '缺少 user_id 或 ids' }, 400);
+    }
+    if (!['delete', 'tag', 'untag', 'reset'].includes(action)) {
+      return json({ error: `未知操作: ${action}` }, 400);
+    }
+    const t = sanitizeTag(tag);
+    if ((action === 'tag' || action === 'untag') && !t) {
+      return json({ error: '缺少有效的 tag' }, 400);
+    }
+
+    const stmtFor = (id) => {
+      if (action === 'delete') {
+        return db.prepare('DELETE FROM vocab WHERE id = ? AND user_id = ?').bind(id, user_id);
+      }
+      if (action === 'reset') {
+        // back to "new": due now, no schedule, no review history (lapses kept as record)
+        return db.prepare(
+          `UPDATE vocab SET "interval" = 0, reps = 0, mastery = 0, ease = 2.5,
+           due_date = ?, last_reviewed = NULL WHERE id = ? AND user_id = ?`
+        ).bind(new Date().toISOString(), id, user_id);
+      }
+      if (action === 'tag') {
+        // append to the '|a|b|' string only when not already present (LIKE is case-insensitive)
+        return db.prepare(
+          `UPDATE vocab SET tags = COALESCE(tags, '|') || ? || '|'
+           WHERE id = ? AND user_id = ? AND (tags IS NULL OR tags NOT LIKE ?)`
+        ).bind(t, id, user_id, `%|${t}|%`);
+      }
+      // untag: strip '|t|' back to '|'; a now-empty '|' collapses to NULL
+      return db.prepare(
+        `UPDATE vocab SET tags = NULLIF(REPLACE(tags, ?, '|'), '|')
+         WHERE id = ? AND user_id = ? AND tags LIKE ?`
+      ).bind(`|${t}|`, id, user_id, `%|${t}|%`);
+    };
+
+    let changed = 0;
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50).filter(x => typeof x === 'string');
+      if (chunk.length === 0) continue;
+      const results = await db.batch(chunk.map(stmtFor));
+      results.forEach(r => { changed += r.meta.changes || 0; });
+    }
+    return json({ ok: true, changed });
   }
 
   const idMatch = path.match(/^\/words\/([0-9a-fA-F-]{36})$/);

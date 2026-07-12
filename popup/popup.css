@@ -1068,3 +1068,149 @@ html[data-theme-resolved="dark"] .correct-answer { color: #6bbf73; }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme-resolved]) body { background: #16181c; color: #e4e6eb; }
 }
+
+/* ============================================================
+   V2 design layer — design tokens, refresh, and new components.
+   Appended last so equal-specificity rules here win over the base;
+   dark mode flows through the re-declared variables below.
+   ============================================================ */
+:root {
+  --vm-bg: #f3f5f9;
+  --vm-surface: #ffffff;
+  --vm-surface-alt: #f7f9fc;
+  --vm-ink: #23292f;
+  --vm-muted: #7a828c;
+  --vm-line: #e3e8ef;
+  --vm-primary: #4a90d9;
+  --vm-primary-deep: #357abd;
+  --vm-primary-soft: #eaf3fc;
+  --vm-shadow: 0 1px 3px rgba(23, 32, 46, 0.06);
+  --vm-shadow-lift: 0 4px 14px rgba(23, 32, 46, 0.12);
+  /* dictionary-headword face for English vocabulary */
+  --vm-serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  /* heatmap intensity scale */
+  --vm-heat-0: #e3e8ef;
+  --vm-heat-1: #c3dcf3;
+  --vm-heat-2: #8dbbe8;
+  --vm-heat-3: #4a90d9;
+  --vm-heat-4: #2b66a7;
+}
+html[data-theme-resolved="dark"] {
+  --vm-bg: #16181c;
+  --vm-surface: #24282e;
+  --vm-surface-alt: #2c313a;
+  --vm-ink: #e4e6eb;
+  --vm-muted: #9aa0a6;
+  --vm-line: #3a3f47;
+  --vm-primary: #6aa9e0;
+  --vm-primary-deep: #4a90d9;
+  --vm-primary-soft: #1e3a52;
+  --vm-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --vm-shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.5);
+  --vm-heat-0: #2c313a;
+  --vm-heat-1: #274b6b;
+  --vm-heat-2: #35648f;
+  --vm-heat-3: #5b9bd9;
+  --vm-heat-4: #8ec2f0;
+}
+
+body { background: var(--vm-bg); }
+
+/* Signature: English headwords set like dictionary entries */
+.result-word,
+.word-item-word,
+.card-word,
+.vm-detail-word {
+  font-family: var(--vm-serif);
+  letter-spacing: 0.01em;
+}
+
+/* keyboard focus is always visible */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--vm-primary);
+  outline-offset: 1px;
+}
+
+/* quieter card chrome: hairline + soft shadow */
+.result-card,
+.word-item,
+.grammar-card,
+.grammar-stats {
+  border: 1px solid var(--vm-line);
+  box-shadow: var(--vm-shadow);
+}
+.word-item:hover { box-shadow: var(--vm-shadow-lift); }
+
+.tab { transition: color 0.2s, border-color 0.2s, background 0.2s; }
+.tab:hover { background: var(--vm-primary-soft); }
+
+/* ---- bulk manage bar ---- */
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: var(--vm-primary-soft);
+  border: 1px solid var(--vm-line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--vm-ink);
+}
+.bulk-all {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+#bulk-count { color: var(--vm-muted); white-space: nowrap; }
+.bulk-bar input[type="text"] {
+  flex: 1;
+  min-width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--vm-line);
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--vm-surface);
+  color: var(--vm-ink);
+}
+.bulk-bar .btn-sm { padding: 5px 8px; font-size: 12px; }
+.bulk-bar .btn-danger { width: auto; }
+.word-check {
+  accent-color: var(--vm-primary);
+  margin-right: 8px;
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+}
+
+.btn-load-more { display: block; margin: 10px auto 0; }
+
+/* ---- celebration (session complete) ---- */
+.vm-celebrate {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483001;
+  overflow: hidden;
+}
+.vm-celebrate span {
+  position: absolute;
+  top: -32px;
+  animation: vm-fall 1.3s ease-in forwards;
+}
+@keyframes vm-fall {
+  from { transform: translateY(0) rotate(-8deg); opacity: 1; }
+  to { transform: translateY(105vh) rotate(14deg); opacity: 0.85; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

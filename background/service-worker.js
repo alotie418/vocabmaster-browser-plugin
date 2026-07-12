@@ -1,8 +1,9 @@
 import { getConfig, isConfigured } from '../lib/storage.js';
-import { callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge } from '../lib/gemini.js';
+import { STOPWORDS } from '../lib/stopwords.js';
+import { callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge, callGeminiArticle } from '../lib/gemini.js';
 import {
   dbSaveWord, dbGetWords, dbUpdateWord,
-  dbUpdateMastery, dbDeleteWord, dbBatchSave,
+  dbUpdateMastery, dbDeleteWord, dbBatchSave, dbBulkWords,
   dbDeleteAllWords, dbGetIncompleteWords, dbCheckConnection,
   dbWordExists
 } from '../lib/api.js';
@@ -23,6 +24,7 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup?.addListener(() => updateBadge());
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'dueRefresh') { updateBadge(); maybeReviewReminder(); }
+  if (a.name === 'enrichTick') processEnrichBatch();
 });
 
 // Clicking the reminder notification opens the full-page practice view
@@ -165,7 +167,9 @@ async function handleMessage(message) {
         return { ok: false, error: '未配置 Worker API' };
       }
       await dbUpdateWord(message.id, message.fields, config);
-      await recordReview();
+      // isNew: the card had never been reviewed before this grade (counts
+      // against the daily new-word quota)
+      await recordReview(!!message.isNew);
       updateBadge();
       return { ok: true };
     }
@@ -188,10 +192,25 @@ async function handleMessage(message) {
       const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
       const today = localDate();
       const todayCount = dailyStats.day === today ? (dailyStats.count || 0) : 0;
+      const todayNew = dailyStats.day === today ? (dailyStats.newCount || 0) : 0;
       let streak = dailyStats.streak || 0;
       // streak is broken if the last active day was neither today nor yesterday
       if (dailyStats.day && dailyStats.day !== today && dailyStats.day !== yesterday(today)) streak = 0;
-      return { ok: true, todayCount, streak };
+      return { ok: true, todayCount, todayNew, streak };
+    }
+
+    case 'GET_DUE_COUNTS': {
+      // Today's workload split: due reviews + remaining new-word quota
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '未配置' };
+      }
+      const counts = await getDueCounts(config);
+      return { ok: true, ...counts };
+    }
+
+    case 'GET_REVIEW_HISTORY': {
+      const { reviewHistory = {} } = await chrome.storage.local.get('reviewHistory');
+      return { ok: true, history: reviewHistory };
     }
 
     case 'GET_VOCAB_SET': {
@@ -200,8 +219,11 @@ async function handleMessage(message) {
         return { ok: false, error: '未配置' };
       }
       const { data } = await dbGetWords(config, { limit: 5000 });
+      // Skip function words (the/a/of/…) and anything shorter than 3 letters —
+      // after a basic-vocabulary import they would flood every page with highlights.
       const words = data
-        .filter(w => (w.mastery || 0) < 2 && w.word)
+        .filter(w => (w.mastery || 0) < 2 && w.word
+          && w.word.length >= 3 && !STOPWORDS.has(w.word.toLowerCase()))
         .map(w => ({ word: w.word, translation: w.translation || '' }));
       return { ok: true, words };
     }
@@ -253,7 +275,8 @@ async function handleMessage(message) {
         let w = words[i];
         const needsEnrich = !w.translation || !w.meaning_en || !w.examples;
 
-        if (needsEnrich && config.geminiKey) {
+        // skipEnrich: caller saves fast and lets the background enrich queue backfill
+        if (needsEnrich && config.geminiKey && !message.skipEnrich) {
           broadcast({
             type: 'IMPORT_PROGRESS',
             current: i + 1,
@@ -315,47 +338,87 @@ async function handleMessage(message) {
     }
 
     case 'ENRICH_WORDS': {
+      // Kick off the alarm-driven enrich queue (survives service-worker restarts;
+      // each tick re-derives the remaining incomplete words from the API).
       if (!config.geminiKey) {
         return { ok: false, error: '请先配置 Gemini API Key' };
       }
       const incomplete = await dbGetIncompleteWords(config);
       if (incomplete.length === 0) {
-        return { ok: true, enriched: 0, message: '所有单词数据已完整' };
+        return { ok: true, queued: 0, message: '所有单词数据已完整' };
       }
+      await chrome.storage.local.set({
+        enrichState: { total: incomplete.length, done: 0, failed: {} }
+      });
+      chrome.alarms.create('enrichTick', { periodInMinutes: 1 });
+      processEnrichBatch();
+      return { ok: true, queued: incomplete.length };
+    }
 
-      let enriched = 0;
-      for (let i = 0; i < incomplete.length; i++) {
-        const word = incomplete[i];
+    case 'ENRICH_STOP': {
+      chrome.alarms.clear('enrichTick');
+      await chrome.storage.local.remove('enrichState');
+      return { ok: true };
+    }
+
+    case 'ENRICH_STATUS': {
+      const { enrichState } = await chrome.storage.local.get('enrichState');
+      // when idle, also report how many words still miss data (drives the enrich bar)
+      let incomplete = null;
+      if (!enrichState && config.apiUrl && config.apiToken && config.userName) {
+        try { incomplete = (await dbGetIncompleteWords(config)).length; } catch {}
+      }
+      return { ok: true, running: !!enrichState, state: enrichState || null, incomplete };
+    }
+
+    case 'ENRICH_ONE': {
+      // Re-generate one word's AI data from the detail modal
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      const w = message.word || {};
+      if (!w.id || !w.word) return { ok: false, error: '缺少单词数据' };
+      const fields = await enrichOneWord(w, config);
+      return { ok: true, data: fields };
+    }
+
+    case 'BULK_WORDS': {
+      // Batch manage: delete / tag / untag / reset progress
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先完成设置' };
+      }
+      const { changed } = await dbBulkWords(message.ids, message.action, message.tag, config);
+      updateBadge(); // delete/reset change the due workload
+      return { ok: true, changed };
+    }
+
+    case 'ANALYZE_ARTICLE': {
+      // 阅读 tab: lemmatize/filter/translate candidate words from an article
+      if (!config.geminiKey) {
+        return { ok: false, error: '请先配置 Gemini API Key' };
+      }
+      const words = (message.words || []).slice(0, 120); // 3 batches max per article
+      const excerpt = (message.excerpt || '').slice(0, 1500);
+      const picked = [];
+      const seen = new Set();
+      for (let i = 0; i < words.length; i += 40) {
+        if (i > 0) await new Promise(r => setTimeout(r, 4000)); // Gemini rate limit
         broadcast({
-          type: 'ENRICH_PROGRESS',
-          current: i + 1,
-          total: incomplete.length,
-          word: word.word
+          type: 'ANALYZE_PROGRESS',
+          current: Math.min(i + 40, words.length),
+          total: words.length
         });
-
         try {
-          const data = await callGemini(word.word, word.context || '', config.geminiKey);
-          await dbUpdateWord(word.id, {
-            phonetic: word.phonetic || data.phonetic,
-            pos: word.pos || data.pos,
-            translation: word.translation || data.translation,
-            meaning_en: word.meaning_en || data.meaning_en,
-            freq_rank: word.freq_rank || data.freq_rank,
-            examples: data.examples || word.examples,
-            // backfill enrichment (packed into notes by the Worker)
-            synonyms: data.synonyms || null,
-            root: data.root || null,
-            mnemonic: data.mnemonic || null
-          }, config);
-          enriched++;
-        } catch {}
-
-        if (i < incomplete.length - 1) {
-          await new Promise(r => setTimeout(r, 4000));
+          const items = await callGeminiArticle(words.slice(i, i + 40), excerpt, config.geminiKey);
+          for (const it of items) {
+            const key = (it.word || '').toLowerCase().trim();
+            if (key && !seen.has(key)) { seen.add(key); picked.push(it); }
+          }
+        } catch {
+          // one failed chunk shouldn't kill the whole analysis
         }
       }
-
-      return { ok: true, enriched, total: incomplete.length };
+      return { ok: true, data: picked };
     }
 
     case 'GENERATE_GRAMMAR': {
@@ -409,21 +472,58 @@ function yesterday(dateStr) {
 // Bump today's review count and roll the streak on the first review of a new day.
 // Serialized so concurrent reviews can't clobber each other's read-modify-write.
 let reviewLock = Promise.resolve();
-function recordReview() {
-  reviewLock = reviewLock.then(doRecordReview, doRecordReview);
+function recordReview(isNew) {
+  const run = () => doRecordReview(isNew);
+  reviewLock = reviewLock.then(run, run);
   return reviewLock;
 }
-async function doRecordReview() {
-  const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
+async function doRecordReview(isNew) {
+  const { dailyStats = {}, reviewHistory = {} } =
+    await chrome.storage.local.get(['dailyStats', 'reviewHistory']);
   const today = localDate();
   let count = dailyStats.count || 0;
+  let newCount = dailyStats.newCount || 0;
   let streak = dailyStats.streak || 0;
   if (dailyStats.day !== today) {
     streak = dailyStats.day === yesterday(today) ? streak + 1 : 1;
     count = 0;
+    newCount = 0;
   }
   count += 1;
-  await chrome.storage.local.set({ dailyStats: { day: today, count, streak } });
+  if (isNew) newCount += 1;
+
+  // Per-day history for the stats heatmap (r = reviews, n = new words introduced).
+  // Kept to ~400 days so the storage entry stays small.
+  const day = reviewHistory[today] || { r: 0, n: 0 };
+  day.r += 1;
+  if (isNew) day.n += 1;
+  reviewHistory[today] = day;
+  const cutoff = localDate(new Date(Date.now() - 400 * 86400000));
+  for (const k of Object.keys(reviewHistory)) {
+    if (k < cutoff) delete reviewHistory[k];
+  }
+
+  await chrome.storage.local.set({
+    dailyStats: { day: today, count, newCount, streak },
+    reviewHistory
+  });
+}
+
+// Today's workload: due review cards plus the remaining new-word quota.
+// "New" = never reviewed (last_reviewed IS NULL); new words no longer clog
+// the due queue — they enter at dailyNewLimit per day.
+async function getDueCounts(config) {
+  const now = new Date().toISOString();
+  const [rev, neu] = await Promise.all([
+    dbGetWords(config, { state: 'review', due: now, limit: 1 }),
+    dbGetWords(config, { state: 'new', limit: 1 })
+  ]);
+  const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
+  const todayNew = dailyStats.day === localDate() ? (dailyStats.newCount || 0) : 0;
+  const limit = parseInt(config.dailyNewLimit);
+  const quota = Number.isFinite(limit) && limit > 0 ? Math.max(0, limit - todayNew) : neu.total;
+  const news = Math.min(neu.total, quota);
+  return { reviews: rev.total, news, total: rev.total + news };
 }
 
 // Once a day, at/after the chosen hour, notify if words are due and not yet reviewed today.
@@ -446,14 +546,14 @@ async function maybeReviewReminder() {
     if (lastReminderDay === today) return;                     // already reminded today
     if (dailyStats.day === today && (dailyStats.count || 0) > 0) return; // already reviewed today
 
-    const { total } = await dbGetWords(config, { due: new Date().toISOString(), limit: 1 });
+    const { total } = await getDueCounts(config);
     if (!total) return;
 
     chrome.notifications.create('vm-review-reminder', {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'VocabMaster 复习提醒',
-      message: `今日还有 ${total} 个单词待复习，点击开始 →`,
+      message: `今日还有 ${total} 个单词待学习，点击开始 →`,
       priority: 1
     });
     await chrome.storage.local.set({ lastReminderDay: today });
@@ -470,11 +570,88 @@ async function updateBadge() {
       chrome.action.setBadgeText({ text: '' });
       return;
     }
-    const { total } = await dbGetWords(config, { due: new Date().toISOString(), limit: 1 });
+    const { total } = await getDueCounts(config);
     chrome.action.setBadgeBackgroundColor({ color: '#4A90D9' });
     chrome.action.setBadgeText({ text: total > 0 ? (total > 999 ? '999+' : String(total)) : '' });
   } catch {
     // network/config issues shouldn't surface on the icon
+  }
+}
+
+// ============================================================
+// Enrich queue (alarm-driven, resumable)
+// ============================================================
+// Fetch Gemini data for one word and PATCH it, keeping existing values.
+async function enrichOneWord(word, config) {
+  const data = await callGemini(word.word, word.context || '', config.geminiKey);
+  const fields = {
+    phonetic: word.phonetic || data.phonetic,
+    pos: word.pos || data.pos,
+    translation: word.translation || data.translation,
+    meaning_en: word.meaning_en || data.meaning_en,
+    freq_rank: word.freq_rank || data.freq_rank,
+    examples: data.examples || word.examples,
+    // backfill enrichment (packed into notes by the Worker)
+    synonyms: data.synonyms || null,
+    root: data.root || null,
+    mnemonic: data.mnemonic || null
+  };
+  await dbUpdateWord(word.id, fields, config);
+  return fields;
+}
+
+// One queue tick: process up to 12 incomplete words (12 × 4s fits in the
+// 1-minute alarm period). The remaining work is re-derived from the API each
+// tick, so a killed service worker just resumes on the next alarm. Words that
+// keep failing (3 attempts) are skipped so the queue always drains.
+let enrichBusy = false;
+async function processEnrichBatch() {
+  if (enrichBusy) return;
+  enrichBusy = true;
+  try {
+    const { enrichState } = await chrome.storage.local.get('enrichState');
+    if (!enrichState) return;
+    const config = await getConfig();
+    if (!isConfigured(config)) return;
+
+    let incomplete;
+    try { incomplete = await dbGetIncompleteWords(config); } catch { return; } // network down → next tick
+    const failed = enrichState.failed || {};
+    const pending = incomplete.filter(w => (failed[w.id] || 0) < 3);
+
+    if (pending.length === 0) {
+      chrome.alarms.clear('enrichTick');
+      await chrome.storage.local.remove('enrichState');
+      broadcast({
+        type: 'ENRICH_PROGRESS',
+        current: enrichState.total,
+        total: enrichState.total,
+        done: true,
+        skipped: incomplete.length // words given up on after repeated failures
+      });
+      return;
+    }
+
+    const batch = pending.slice(0, 12);
+    let done = Math.max(0, enrichState.total - pending.length);
+    for (const word of batch) {
+      broadcast({
+        type: 'ENRICH_PROGRESS',
+        current: Math.min(done + 1, enrichState.total),
+        total: enrichState.total,
+        word: word.word
+      });
+      try {
+        await enrichOneWord(word, config);
+        done++;
+      } catch {
+        failed[word.id] = (failed[word.id] || 0) + 1;
+      }
+      await new Promise(r => setTimeout(r, 4000)); // Gemini rate limit
+    }
+    await chrome.storage.local.set({ enrichState: { ...enrichState, done, failed } });
+  } finally {
+    enrichBusy = false;
   }
 }
 

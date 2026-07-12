@@ -37,23 +37,56 @@ worker/              Cloudflare Worker (vocabmaster-api) + D1 — the backend.
 ```
 
 Message types handled by the service worker: `TRANSLATE`, `TRANSLATE_SENTENCE`, `SAVE_WORD`,
-`GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW`, `UPDATE_WORD` (user edit of a word's
-fields — not a review, so it does NOT touch dailyStats/badge), `DELETE_WORD`,
-`TEST_CONNECTION`, `IMPORT_WORDS`, `CLEAR_LIBRARY`, `ENRICH_WORDS`, `GENERATE_GRAMMAR`, `TTS`,
-`JUDGE_SENTENCE`, `GET_DAILY_STATS` (today's review count + streak), `GET_VOCAB_SET` (light
-word list for on-page highlighting). Responses are `{ ok, data?/error? }`. Long tasks
-broadcast `IMPORT_PROGRESS` / `ENRICH_PROGRESS` back.
+`GET_WORDS`, `UPDATE_MASTERY`, `UPDATE_REVIEW` (carries `isNew: true` when the card had never
+been reviewed — counts against the daily new-word quota), `UPDATE_WORD` (user edit of a word's
+fields — not a review, so it does NOT touch dailyStats/badge), `DELETE_WORD`, `BULK_WORDS`
+(batch delete/tag/untag/reset via the Worker's `/words/bulk`), `TEST_CONNECTION`,
+`IMPORT_WORDS` (accepts `skipEnrich: true` to save fast and defer Gemini backfill),
+`CLEAR_LIBRARY`, `ENRICH_WORDS` / `ENRICH_STOP` / `ENRICH_STATUS` (alarm-driven resumable
+enrich queue, see below), `ENRICH_ONE` (re-generate one word's AI data from the detail modal),
+`ANALYZE_ARTICLE` (阅读 tab: lemmatize/filter/translate candidate words), `GENERATE_GRAMMAR`,
+`TTS`, `JUDGE_SENTENCE`, `GET_DAILY_STATS` (today's review count, `todayNew`, streak),
+`GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload),
+`GET_REVIEW_HISTORY` (per-day `{r, n}` map for the heatmap), `GET_VOCAB_SET` (light word list
+for on-page highlighting; filters out words <3 chars and `lib/stopwords.js` function words).
+Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
+`ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
-The library list (`renderWordList` in `lib/ui-shared.js`) opens a detail+edit modal on row
-click (`openWordDetail`): view full fields, edit translation/meaning_en/pos/examples, a
-free-text personal `note`, and `tags` (chip editor), saved via `UPDATE_WORD` (whitelisted
-to those fields). Tags organize words into decks: `GET /words?tag=` filters (delimiter-LIKE),
-and the library / flashcard / quiz each have a tag `<select>` (populated by
-`refreshTagOptions`) that passes `options.tag` through to the Worker.
+**New/review split (Anki-style)**: a word is "new" until its first review
+(`last_reviewed IS NULL`). Due sessions = due review cards (capped by `dailyReviewLimit`,
+`GET /words?state=review&due=`) followed by new cards (oldest first, capped by the remaining
+`dailyNewLimit` quota) — composed by `fetchDueSession` in `lib/ui-shared.js`, used by the
+flashcard/quiz/pronounce due modes in both popup and practice pages. The toolbar badge and
+"今日待复习" labels show this combined workload via `GET_DUE_COUNTS`.
 
-Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验 / 发音 / 语法 / 数据.
-- **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写. Pure question
-  generation in `lib/quiz.js`; auto-grades (correct→good, wrong→again) via `UPDATE_REVIEW`.
+**Enrich queue**: `ENRICH_WORDS` no longer loops inline — it stores `enrichState` in
+`chrome.storage.local` and a 1-minute `enrichTick` alarm processes ~12 incomplete words per
+tick (4s apart, Gemini rate limit), re-deriving remaining work from `/words/incomplete` each
+tick so a killed service worker resumes automatically. Words failing 3 times are skipped.
+
+The library list (`renderWordList` in `lib/ui-shared.js`) is paginated (50/page,
+`limit`+`offset`, 加载更多 button) and opens a detail+edit modal on row click
+(`openWordDetail`): view full fields, an AI 补全 button (`ENRICH_ONE`), edit
+translation/meaning_en/pos/examples, a free-text personal `note`, and `tags` (chip editor),
+saved via `UPDATE_WORD` (whitelisted to those fields). A 批量 toggle switches the list into
+bulk mode (checkboxes + `BULK_WORDS` action bar: 打标签/移标签/重置进度/删除). Filters:
+search/pos/freq/mastery/tag. Tags organize words into decks: `GET /words?tag=` filters
+(delimiter-LIKE), and the library / flashcard / quiz / pronounce tag `<select>`s (populated
+by `refreshTagOptions`) pass `options.tag` through to the Worker.
+
+Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS) / 测验 / 发音 /
+阅读 / 语法 / 数据.
+- **今日 (dashboard, default tab)**: streak greeting, workload tiles (待复习 / 可学新词 /
+  已复习 / 新词进度), quick-start buttons, last-7-days heat strip.
+- **阅读 (article extraction)**: paste an article → client-side tokenize + stopword filter +
+  diff against the library → `ANALYZE_ARTICLE` (Gemini lemmatizes/filters/translates, ≤120
+  words in ≤40-word chunks) → checklist with optional tag → `IMPORT_WORDS` with
+  `skipEnrich: true` + auto-started enrich queue backfill. Each saved word carries the first
+  article sentence containing it as `context`.
+- **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写 / 例句填空 (cloze,
+  needs examples; `buildClozeQuestion`/`clozeSentence`) / 听写整句 (dictation, graded by
+  `similarity` from lib/pronunciation.js at ≥0.85). Pure question generation in `lib/quiz.js`;
+  auto-grades (correct→good, wrong→again) via `UPDATE_REVIEW`.
 - **发音 (pronounce)**: spoken production. `webkitSpeechRecognition` (en-US, 3 alternatives)
   hears the user read the target word; `lib/pronunciation.js` (pure/testable: Levenshtein
   `similarity`/`scorePronunciation`/`bestScore`, reusing `normalizeSpelling` from quiz.js)
@@ -63,11 +96,14 @@ Practice surfaces (full-page `practice.html`): 单词库 / 闪卡 (SRS) / 测验
   degradation when `SpeechRecognition` is absent (e.g. Safari): hide 录音, show a listen &
   self-rate (读对了 / 不会) flow. The mic is aborted (`stopPronRec`) on tab switch, round
   (re)start, and advance. Only in `practice.html` (an extension page can prompt for mic).
-- **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution.
-- **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats` (day/count/streak);
-  a `chrome.alarms` tick + save/review/clear refresh the toolbar badge with today's due count
-  (needs the `alarms` permission). Due sessions (flashcard + quiz) are capped to
-  `dailyReviewLimit`.
+- **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution,
+  plus a 26-week review heatmap (from `reviewHistory`), a 7-day due forecast, and a
+  cumulative library growth curve (client-side from `created_at`).
+- **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats`
+  (day/count/newCount/streak) and the per-day `reviewHistory` map (pruned at ~400 days);
+  a `chrome.alarms` tick + save/review/clear refresh the toolbar badge with today's workload
+  (`GET_DUE_COUNTS`; needs the `alarms` permission). Due sessions are capped by
+  `dailyReviewLimit` (reviews) and `dailyNewLimit` (new words).
 - **Web highlight** (content script, `highlightSaved` = 'on'): fetches `GET_VOCAB_SET`, wraps
   whole-word matches of not-yet-mastered words in `<span class="vocabmaster-hl">` (TreeWalker +
   guarded MutationObserver; skips inputs/editable/script/our host); hover shows the translation
@@ -99,7 +135,7 @@ stripped before lookup.
 
 - ES modules: `background/service-worker.js` (`"type": "module"` in manifest), `popup/popup.js`,
   `practice.js`, and `lib/gemini.js` / `lib/api.js` / `lib/storage.js` / `lib/srs.js` /
-  `lib/quiz.js`.
+  `lib/quiz.js` / `lib/stopwords.js` (shared function-word set for highlight + 阅读 filtering).
 - Plain scripts exposing globals: `lib/speech.js` (`speak()`) and `lib/csv.js` (`parseCSV()`),
   loaded via `<script>` tags and via `content_scripts` order in the manifest (speech.js before
   content.js). Don't convert these to modules without updating every loader. `content/content.js`
@@ -136,6 +172,7 @@ stripped before lookup.
 | `selectionTrigger` | Selection-translation mode: `auto` (default) / `icon` / `off` |
 | `highlightSaved` | Web highlight of saved words: `off` (default) / `on` |
 | `dailyReviewLimit` | Max due cards per review session, string; `'60'` default, `'0'` = unlimited |
+| `dailyNewLimit` | Max new (never-reviewed) words introduced per day, string; `'20'` default, `'0'` = unlimited |
 | `theme` | `system` (default) / `light` / `dark` |
 | `reviewReminder` | Daily OS notification when words are due: `off` (default) / `on` |
 | `reminderHour` | Hour (0-23) to fire the reminder, string; `'20'` default |
@@ -144,7 +181,8 @@ There is no `anthropicKey`, and the only `localStorage` use is `theme.js` cachin
 theme to avoid a flash (the app's data lives in `chrome.storage` / the Worker). Manifest
 permissions: `activeTab`, `contextMenus`, `storage`, `scripting`, `alarms` (badge + reminder),
 `notifications` (review reminder). `chrome.storage.local` holds `pendingSync`,
-`translationCache`, `dailyStats`, and `lastReminderDay`.
+`translationCache`, `dailyStats`, `reviewHistory`, `enrichState` (resumable enrich queue),
+and `lastReminderDay`.
 
 Theme: `lib/theme.js` (a plain script loaded first in popup.html/practice.html) resolves the
 `theme` setting to `html[data-theme-resolved="dark"|"light"]`, which a dark CSS layer appended
@@ -194,9 +232,11 @@ the word highlighted (`highlightWord`), and every example has a read-aloud butto
 
 The unique index enforces case-insensitive per-user dedup at the DB level; the Worker maps
 violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE /words`
-(GET accepts `search/pos/freq/due/sort/limit/offset`), `GET /words/exists`,
-`GET /words/incomplete`, `POST /words/batch` (INSERT OR IGNORE), `PATCH/DELETE /words/:id`,
-`GET /health`. Deploy with `npx wrangler deploy` from `worker/`; set the token with
+(GET accepts `search/pos/freq/due/state/mastery/tag/sort/limit/offset`; `state=new|review`
+splits on `last_reviewed IS NULL`), `GET /words/exists`, `GET /words/incomplete`,
+`POST /words/batch` (INSERT OR IGNORE), `POST /words/bulk` (`{ids, action:
+delete|tag|untag|reset, tag?}`, chunked db.batch), `PATCH/DELETE /words/:id`, `GET /health`.
+Deploy with `npx wrangler deploy` from `worker/`; set the token with
 `npx wrangler secret put API_TOKEN`.
 
 Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference)

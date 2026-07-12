@@ -1,12 +1,13 @@
 import {
   escapeHtml, renderWordList, refreshTagOptions,
-  applyFlashcardMode, createFlashcardSession,
+  applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard
 } from './lib/ui-shared.js';
 import { computeNextReview } from './lib/srs.js';
-import { buildChoiceQuestion, checkSpelling, quizzable } from './lib/quiz.js';
-import { bestScore } from './lib/pronunciation.js';
+import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
+import { bestScore, similarity } from './lib/pronunciation.js';
 import { getConfig } from './lib/storage.js';
+import { STOPWORDS } from './lib/stopwords.js';
 
 // ============================================================
 // Tab Switching
@@ -19,13 +20,19 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
 
     stopPronRec(); // leaving a tab shouldn't leave the mic listening
-    if (tab.dataset.tab === 'library') loadWordLibrary();
+    if (tab.dataset.tab === 'today') renderToday();
+    if (tab.dataset.tab === 'library') { loadWordLibrary(); ensureTagOptions(); }
     if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
+
+// local YYYY-MM-DD, same format the service worker uses for dailyStats/reviewHistory
+function localDateStr(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 // Populate all tag <select>s from a full word set
 let tagOptionsLoaded = false;
@@ -50,50 +57,122 @@ async function afterLibraryChange() {
   ensureTagOptions();
 }
 
-// Persist each review's schedule and surface it to the daily counter/streak
+// Persist each review's schedule and surface it to the daily counter/streak.
+// isNew (first-ever grade) consumes one unit of today's new-word quota.
 function persistReview(word, grade) {
+  const wasNew = !word.last_reviewed;
   const fields = computeNextReview(grade, word);
   Object.assign(word, fields);
-  chrome.runtime.sendMessage({ type: 'UPDATE_REVIEW', id: word.id, fields }).catch(() => {});
-}
-
-// Cap a due session to the user's daily review limit ('0' = unlimited)
-async function dailyLimit() {
-  const n = parseInt((await getConfig()).dailyReviewLimit);
-  return Number.isFinite(n) && n > 0 ? n : Infinity;
+  chrome.runtime.sendMessage({ type: 'UPDATE_REVIEW', id: word.id, fields, isNew: wasNew }).catch(() => {});
 }
 
 // ============================================================
-// Word Library
+// 今日 (dashboard home)
 // ============================================================
-let libraryWords = [];
+async function renderToday() {
+  const el = document.getElementById('today-area');
+  el.innerHTML = '<div class="loading">加载中</div>';
+  try {
+    const [daily, counts, cfg, hist] = await Promise.all([
+      chrome.runtime.sendMessage({ type: 'GET_DAILY_STATS' }),
+      chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' }),
+      getConfig(),
+      chrome.runtime.sendMessage({ type: 'GET_REVIEW_HISTORY' })
+    ]);
+    if (!counts?.ok) throw new Error(counts?.error || '请先在扩展设置中完成配置');
+    const s = daily?.ok ? daily : { todayCount: 0, todayNew: 0, streak: 0 };
+    const newLimit = parseInt(cfg.dailyNewLimit);
+    const newLabel = Number.isFinite(newLimit) && newLimit > 0
+      ? `${s.todayNew || 0}/${newLimit}` : `${s.todayNew || 0}`;
 
-async function loadWordLibrary() {
-  const listEl = document.getElementById('word-list');
-  const statusEl = document.getElementById('library-status');
-  const sort = document.getElementById('library-sort').value;
-  const search = document.getElementById('library-search').value.trim();
+    // last-7-days mini strip
+    const history = hist?.ok ? hist.history : {};
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const key = localDateStr(d);
+      const r = history[key]?.r || 0;
+      days.push(`<i class="hm-cell hm-${heatLevel(r)}" title="${key}：${r} 次复习"></i>`);
+    }
 
-  listEl.innerHTML = '<div class="loading">加载中</div>';
+    el.innerHTML = `
+      <div class="today-greeting">${s.streak > 0 ? `🔥 已连续打卡 ${s.streak} 天` : '👋 开始今天的学习吧'}</div>
+      <div class="stats-grid">
+        <div class="stat-tile"><div class="stat-num">${counts.reviews}</div><div class="stat-label">待复习</div></div>
+        <div class="stat-tile"><div class="stat-num">${counts.news}</div><div class="stat-label">可学新词</div></div>
+        <div class="stat-tile"><div class="stat-num">${s.todayCount || 0}</div><div class="stat-label">今日已复习</div></div>
+        <div class="stat-tile"><div class="stat-num">${newLabel}</div><div class="stat-label">新词进度</div></div>
+      </div>
+      <div class="today-actions">
+        <button id="btn-today-review" class="btn-primary">📖 开始复习${counts.total ? `（${counts.total}）` : ''}</button>
+        <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
+        <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
+      </div>
+      <div class="today-week"><span class="today-week-label">近 7 天</span>${days.join('')}</div>`;
 
+    document.getElementById('btn-today-review').addEventListener('click', () => {
+      document.querySelector('.tab[data-tab="flashcard"]').click();
+      document.getElementById('flashcard-mode').value = 'due';
+      startPractice();
+    });
+    document.getElementById('btn-today-quiz').addEventListener('click', () => {
+      document.querySelector('.tab[data-tab="quiz"]').click();
+    });
+    document.getElementById('btn-today-pron').addEventListener('click', () => {
+      document.querySelector('.tab[data-tab="pronounce"]').click();
+    });
+  } catch (e) {
+    el.innerHTML = `<div class="empty-state">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// ============================================================
+// Word Library (paginated; supports bulk mode)
+// ============================================================
+const PAGE_SIZE = 50;
+let libraryWords = [];   // accumulated pages
+let libraryOffset = 0;
+let libraryTotal = 0;
+let bulkMode = false;
+const bulkSelected = new Set();
+
+function libraryOptions() {
+  const options = {
+    sort: document.getElementById('library-sort').value,
+    search: document.getElementById('library-search').value.trim(),
+    limit: PAGE_SIZE,
+    offset: libraryOffset
+  };
   const posFilter = document.getElementById('library-filter-pos').value;
   const freqFilter = document.getElementById('library-filter-freq').value;
+  const masteryFilter = document.getElementById('library-filter-mastery').value;
   const tagFilter = document.getElementById('library-filter-tag').value;
+  if (posFilter) options.posFilter = posFilter;
+  if (freqFilter) options.freqFilter = freqFilter;
+  if (masteryFilter !== '') options.masteryFilter = masteryFilter;
+  if (tagFilter) options.tag = tagFilter;
+  return options;
+}
+
+async function loadWordLibrary({ append = false } = {}) {
+  const listEl = document.getElementById('word-list');
+  const statusEl = document.getElementById('library-status');
+  if (!append) {
+    libraryOffset = 0;
+    libraryWords = [];
+    listEl.innerHTML = '<div class="loading">加载中</div>';
+  }
 
   try {
-    const options = { sort, search };
-    if (posFilter) options.posFilter = posFilter;
-    if (freqFilter) options.freqFilter = freqFilter;
-    if (tagFilter) options.tag = tagFilter;
-    const response = await chrome.runtime.sendMessage({
-      type: 'GET_WORDS',
-      options
-    });
+    const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options: libraryOptions() });
     if (response.ok) {
-      libraryWords = response.data;
-      renderWordList(libraryWords, listEl, { onChanged: afterLibraryChange, notify: msg => alert(msg) });
-      statusEl.textContent = `共 ${response.total || libraryWords.length} 个单词`;
-      if (!tagFilter && !posFilter && !freqFilter && !search) refreshAllTagOptions(libraryWords);
+      libraryTotal = response.total || response.data.length;
+      libraryWords = append ? [...libraryWords, ...response.data] : response.data;
+      renderLibraryList();
+      statusEl.textContent = libraryWords.length < libraryTotal
+        ? `已显示 ${libraryWords.length} / ${libraryTotal} 个单词`
+        : `共 ${libraryTotal} 个单词`;
     } else {
       listEl.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(response.error)}</div>`;
     }
@@ -102,16 +181,82 @@ async function loadWordLibrary() {
   }
 }
 
-document.getElementById('library-sort').addEventListener('change', loadWordLibrary);
-document.getElementById('library-filter-pos').addEventListener('change', loadWordLibrary);
-document.getElementById('library-filter-freq').addEventListener('change', loadWordLibrary);
-document.getElementById('library-filter-tag').addEventListener('change', loadWordLibrary);
+function renderLibraryList() {
+  renderWordList(libraryWords, document.getElementById('word-list'), {
+    onChanged: afterLibraryChange, notify: msg => alert(msg),
+    bulk: bulkMode, selected: bulkSelected
+  });
+  document.getElementById('btn-load-more')
+    .classList.toggle('hidden', libraryWords.length >= libraryTotal);
+}
+
+document.getElementById('btn-load-more').addEventListener('click', () => {
+  libraryOffset += PAGE_SIZE;
+  loadWordLibrary({ append: true });
+});
+
+document.getElementById('library-sort').addEventListener('change', () => loadWordLibrary());
+document.getElementById('library-filter-pos').addEventListener('change', () => loadWordLibrary());
+document.getElementById('library-filter-freq').addEventListener('change', () => loadWordLibrary());
+document.getElementById('library-filter-mastery').addEventListener('change', () => loadWordLibrary());
+document.getElementById('library-filter-tag').addEventListener('change', () => loadWordLibrary());
 
 let searchTimer;
 document.getElementById('library-search').addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadWordLibrary, 300);
+  searchTimer = setTimeout(() => loadWordLibrary(), 300);
 });
+
+// ---- bulk mode (multi-select → tag/untag/reset/delete) ----
+document.getElementById('btn-bulk-mode').addEventListener('click', () => {
+  bulkMode = !bulkMode;
+  bulkSelected.clear();
+  document.getElementById('bulk-bar').classList.toggle('hidden', !bulkMode);
+  document.getElementById('btn-bulk-mode').textContent = bulkMode ? '完成' : '批量';
+  document.getElementById('bulk-select-all').checked = false;
+  renderLibraryList();
+  updateBulkCount();
+});
+
+document.getElementById('word-list').addEventListener('vm-selection-change', updateBulkCount);
+
+function updateBulkCount() {
+  document.getElementById('bulk-count').textContent = `已选 ${bulkSelected.size}`;
+  document.getElementById('bulk-select-all').checked =
+    libraryWords.length > 0 && libraryWords.every(w => bulkSelected.has(w.id));
+}
+
+document.getElementById('bulk-select-all').addEventListener('change', (e) => {
+  if (e.target.checked) libraryWords.forEach(w => bulkSelected.add(w.id));
+  else bulkSelected.clear();
+  renderLibraryList();
+  updateBulkCount();
+});
+
+async function runBulk(action) {
+  if (bulkSelected.size === 0) { alert('请先勾选单词'); return; }
+  const tag = document.getElementById('bulk-tag-input').value.trim();
+  if ((action === 'tag' || action === 'untag') && !tag) { alert('请输入标签名'); return; }
+  if (action === 'delete' && !confirm(`确定删除选中的 ${bulkSelected.size} 个单词？`)) return;
+  if (action === 'reset' && !confirm(`确定把选中的 ${bulkSelected.size} 个单词重置为未学习？`)) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'BULK_WORDS', ids: [...bulkSelected], action, tag
+    });
+    if (resp.ok) {
+      bulkSelected.clear();
+      afterLibraryChange();
+    } else {
+      alert(resp.error || '操作失败');
+    }
+  } catch {
+    alert('操作失败');
+  }
+}
+document.getElementById('btn-bulk-tag').addEventListener('click', () => runBulk('tag'));
+document.getElementById('btn-bulk-untag').addEventListener('click', () => runBulk('untag'));
+document.getElementById('btn-bulk-reset').addEventListener('click', () => runBulk('reset'));
+document.getElementById('btn-bulk-delete').addEventListener('click', () => runBulk('delete'));
 
 // ============================================================
 // CSV Import
@@ -185,6 +330,7 @@ document.getElementById('csv-file-input').addEventListener('change', async (e) =
 const flashSession = createFlashcardSession({
   notify: (m) => alert(m),
   onComplete: ({ reviewed, mastered }) => {
+    celebrate();
     alert(`本轮复习 ${reviewed} 个 · 已掌握 ${mastered}`);
     updateDueCount();
   }
@@ -198,31 +344,27 @@ async function startPractice() {
   const area = document.getElementById('flashcard-area');
   const empty = document.getElementById('flashcard-empty');
 
-  // 'due' pulls only words scheduled for today; other modes fetch all and reshape client-side
-  const options = mode === 'due'
-    ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
-    : { sort: 'created_at.desc', limit: 500 };
-  if (tag) options.tag = tag; // Worker filters by tag for every mode
-
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
-    if (!response.ok || response.data.length === 0) {
-      area.classList.add('hidden');
-      empty.classList.remove('hidden');
-      empty.innerHTML = mode === 'due'
-        ? '<p>今天没有到期需要复习的单词 🎉</p>'
-        : '<p>单词库为空，请先添加一些单词</p>';
-      return;
+    let cards;
+    if (mode === 'due') {
+      // due reviews first, then today's new-word quota (Anki-style split)
+      cards = (await fetchDueSession({ tag })).cards;
+    } else {
+      const options = { sort: 'created_at.desc', limit: 500 };
+      if (tag) options.tag = tag; // Worker filters by tag for every mode
+      const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
+      if (!response.ok) throw new Error(response.error || '加载失败');
+      cards = applyFlashcardMode(response.data, mode);
     }
 
-    let cards = mode === 'due' ? response.data : applyFlashcardMode(response.data, mode);
-    if (mode === 'due') cards = cards.slice(0, await dailyLimit()); // respect daily cap
     if (cards.length === 0) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');
-      empty.innerHTML = mode === 'difficult'
-        ? '<p>没有需要巩固的困难词 🎉</p>'
-        : '<p>没有符合当前模式的单词</p>';
+      empty.innerHTML = mode === 'due'
+        ? '<p>今日任务已完成，没有待学的单词 🎉</p>'
+        : mode === 'difficult'
+          ? '<p>没有需要巩固的困难词 🎉</p>'
+          : '<p>没有符合当前模式的单词</p>';
       return;
     }
 
@@ -239,12 +381,11 @@ async function updateDueCount() {
   const el = document.getElementById('due-count');
   if (!el) return;
   try {
-    const resp = await chrome.runtime.sendMessage({
-      type: 'GET_WORDS',
-      options: { due: new Date().toISOString(), limit: 1 }
-    });
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' });
     if (resp.ok) {
-      el.textContent = resp.total > 0 ? `今日待复习 ${resp.total} 个` : '今日已复习完 ✓';
+      el.textContent = resp.total > 0
+        ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个`
+        : '今日任务已完成 ✓';
     }
   } catch {}
 }
@@ -337,32 +478,32 @@ async function startQuiz() {
   const empty = document.getElementById('quiz-empty');
 
   try {
-    // Fetch the (tag-scoped) library so distractors draw from the same set; the due
-    // subset is derived client-side from each word's due_date.
+    // Fetch the (tag-scoped) library so distractors draw from the same set; the
+    // due queue itself comes from fetchDueSession (reviews + new-word quota).
     const options = { sort: 'created_at.desc', limit: 5000 };
     if (tag) options.tag = tag;
     const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
     if (!response.ok) throw new Error(response.error || '加载失败');
     quizWords = response.data;
 
-    let pool = quizzable(quizWords, mode);
+    let pool;
     if (scope === 'due') {
-      const now = new Date().toISOString();
-      pool = pool
-        .filter(w => w.due_date && w.due_date <= now)
-        .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''))
-        .slice(0, await dailyLimit());
+      pool = quizzable((await fetchDueSession({ tag })).cards, mode);
+    } else {
+      pool = quizzable(quizWords, mode);
     }
 
     // multiple choice needs at least 4 words in the library for distractors
-    if (mode !== 'spell' && quizWords.length < 4) {
+    if (['cn2en', 'en2cn', 'cloze'].includes(mode) && quizWords.length < 4) {
       showQuizEmpty(area, empty, '<p>词库单词太少，选择题至少需要 4 个词</p>');
       return;
     }
     if (pool.length === 0) {
       showQuizEmpty(area, empty, scope === 'due'
-        ? '<p>今天没有到期需要测验的单词 🎉</p>'
-        : '<p>词库为空，先添加一些单词</p>');
+        ? '<p>今天没有待学的单词可测验 🎉</p>'
+        : ['cloze', 'dict'].includes(mode)
+          ? '<p>没有带例句的单词，先用「补全数据」生成例句</p>'
+          : '<p>词库为空，先添加一些单词</p>');
       return;
     }
 
@@ -385,6 +526,8 @@ function showQuizEmpty(area, empty, html) {
   empty.innerHTML = html;
 }
 
+let quizTarget = ''; // spell: the word; dict: the example sentence
+
 function renderQuizQuestion() {
   const mode = quizMode;
   const word = quizQueue[quizIndex];
@@ -399,22 +542,26 @@ function renderQuizQuestion() {
   const optionsEl = document.getElementById('quiz-options');
   const spellEl = document.getElementById('quiz-spell');
 
-  if (mode === 'spell') {
+  if (mode === 'spell' || mode === 'dict') {
     optionsEl.classList.add('hidden');
     optionsEl.innerHTML = '';
     spellEl.classList.remove('hidden');
-    promptEl.innerHTML = '<button id="btn-quiz-replay" class="btn-quiz-replay" title="重听">🔊 点击听发音</button>';
+    quizTarget = mode === 'spell' ? word.word : (word.examples?.[0]?.en || word.word);
+    promptEl.innerHTML = `<button id="btn-quiz-replay" class="btn-quiz-replay" title="重听">🔊 ${mode === 'spell' ? '点击听发音' : '点击听整句'}</button>`;
     const input = document.getElementById('quiz-spell-input');
     input.value = '';
     input.disabled = false;
+    input.placeholder = mode === 'spell' ? '输入你听到的单词' : '输入你听到的整句';
     document.getElementById('btn-quiz-submit').disabled = false;
-    document.getElementById('btn-quiz-replay').addEventListener('click', () => speak(word.word));
-    speak(word.word);
+    document.getElementById('btn-quiz-replay').addEventListener('click', () => speak(quizTarget));
+    speak(quizTarget);
     input.focus();
   } else {
     spellEl.classList.add('hidden');
     optionsEl.classList.remove('hidden');
-    const q = buildChoiceQuestion(word, quizWords, mode);
+    const q = mode === 'cloze'
+      ? buildClozeQuestion(word, quizWords)
+      : buildChoiceQuestion(word, quizWords, mode);
     promptEl.textContent = q.promptText;
     optionsEl.innerHTML = q.options
       .map((o, i) => `<button class="quiz-option" data-i="${i}">${escapeHtml(o.text)}</button>`)
@@ -446,7 +593,11 @@ function submitSpelling() {
   quizAnswered = true;
   input.disabled = true;
   document.getElementById('btn-quiz-submit').disabled = true;
-  finishQuizItem(word, checkSpelling(input.value, word), word.word);
+  // dictation is graded on whole-sentence similarity (lenient, ASR-style)
+  const correct = quizMode === 'dict'
+    ? similarity(input.value, quizTarget) >= 0.85
+    : checkSpelling(input.value, word);
+  finishQuizItem(word, correct, quizMode === 'dict' ? quizTarget : word.word);
 }
 
 // Grade the answer (correct → good, wrong → again), show feedback, reschedule.
@@ -454,10 +605,15 @@ function finishQuizItem(word, correct, answer) {
   if (correct) quizCorrect++;
   persistReview(word, correct ? 'good' : 'again');
 
+  // sentence modes also reveal the full example sentence
+  const sentence = quizMode === 'dict' ? answer
+    : quizMode === 'cloze' ? (word.examples?.[0]?.en || '') : '';
+
   const fb = document.getElementById('quiz-feedback');
   fb.className = 'quiz-feedback ' + (correct ? 'good' : 'bad');
   fb.innerHTML = `
     <div class="quiz-verdict">${correct ? '✓ 正确' : '✗ 错误'}</div>
+    ${sentence ? `<div class="quiz-answer-sentence">${escapeHtml(sentence)}</div>` : ''}
     <div class="quiz-answer"><strong>${escapeHtml(word.word)}</strong> ${escapeHtml(word.phonetic || '')} — ${escapeHtml(word.translation || '')}</div>
     ${word.meaning_en ? `<div class="quiz-answer-en">${escapeHtml(word.meaning_en)}</div>` : ''}
   `;
@@ -476,21 +632,95 @@ function nextQuiz() {
     const empty = document.getElementById('quiz-empty');
     empty.classList.remove('hidden');
     const pct = Math.round(quizCorrect / quizQueue.length * 100);
+    if (pct >= 60) celebrate();
     empty.innerHTML = `<p>测验完成：${quizCorrect} / ${quizQueue.length} 正确（${pct}%）</p>`;
     updateDueCount();
   }
 }
 
 // ============================================================
-// Stats (habit loop)
+// Stats (habit loop + visualizations)
 // ============================================================
+// review count → heatmap intensity level (shared by heatmap and today strip)
+function heatLevel(r) {
+  return r === 0 ? 0 : r < 10 ? 1 : r < 25 ? 2 : r < 50 ? 3 : 4;
+}
+
+// GitHub-style calendar of the last ~26 weeks (grid flows column-wise, 7 rows)
+function heatmapHtml(history) {
+  const cells = [];
+  const today = new Date();
+  const start = new Date(today);
+  start.setDate(start.getDate() - 181);
+  start.setDate(start.getDate() - start.getDay()); // align to a week start (Sunday)
+  for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
+    const key = localDateStr(d);
+    const r = history[key]?.r || 0;
+    cells.push(`<i class="hm-cell hm-${heatLevel(r)}" title="${key}：${r} 次复习"></i>`);
+  }
+  return `<div class="stats-block">
+    <div class="stats-block-title">打卡热力图（近半年）</div>
+    <div class="heatmap">${cells.join('')}</div>
+  </div>`;
+}
+
+// Due forecast for the next 7 days (overdue collapses into "today")
+function forecastHtml(words) {
+  const buckets = new Array(7).fill(0);
+  const todayMs = new Date(`${localDateStr()}T00:00:00`).getTime();
+  for (const w of words) {
+    if (!w.due_date || !w.last_reviewed) continue; // only cards already in rotation
+    const dueMs = new Date(`${localDateStr(new Date(w.due_date))}T00:00:00`).getTime();
+    const diff = Math.max(0, Math.round((dueMs - todayMs) / 86400000));
+    if (diff <= 6) buckets[diff]++;
+  }
+  const max = Math.max(1, ...buckets);
+  const labels = ['今天', '明天', '+2', '+3', '+4', '+5', '+6'];
+  const cols = buckets.map((n, i) => `
+    <div class="fc-col">
+      <div class="fc-n">${n}</div>
+      <div class="fc-bar-wrap"><div class="fc-bar" style="height:${Math.max(2, Math.round(n / max * 100))}%"></div></div>
+      <div class="fc-label">${labels[i]}</div>
+    </div>`).join('');
+  return `<div class="stats-block">
+    <div class="stats-block-title">未来 7 天到期预测</div>
+    <div class="forecast">${cols}</div>
+  </div>`;
+}
+
+// Cumulative library size over the last 26 weeks (inline SVG polyline)
+function growthHtml(words) {
+  const WEEKS = 26;
+  const now = Date.now();
+  const created = words.map(w => new Date(w.created_at).getTime()).sort((a, b) => a - b);
+  const counts = [];
+  for (let i = 0; i < WEEKS; i++) {
+    const boundary = now - (WEEKS - 1 - i) * 7 * 86400000;
+    let n = 0;
+    while (n < created.length && created[n] <= boundary) n++;
+    counts.push(n);
+  }
+  const max = Math.max(1, counts[WEEKS - 1]);
+  const pts = counts
+    .map((c, i) => `${(i / (WEEKS - 1) * 100).toFixed(1)},${(42 - c / max * 38).toFixed(1)}`)
+    .join(' ');
+  return `<div class="stats-block">
+    <div class="stats-block-title">词库成长曲线（近半年，现 ${counts[WEEKS - 1]} 词）</div>
+    <svg class="growth-svg" viewBox="0 0 100 44" preserveAspectRatio="none">
+      <polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+    </svg>
+  </div>`;
+}
+
 async function renderStats() {
   const el = document.getElementById('stats-area');
   el.innerHTML = '<div class="loading">加载中</div>';
   try {
-    const [wordsResp, daily] = await Promise.all([
+    const [wordsResp, daily, counts, hist] = await Promise.all([
       chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } }),
-      chrome.runtime.sendMessage({ type: 'GET_DAILY_STATS' })
+      chrome.runtime.sendMessage({ type: 'GET_DAILY_STATS' }),
+      chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' }),
+      chrome.runtime.sendMessage({ type: 'GET_REVIEW_HISTORY' })
     ]);
     if (!wordsResp.ok) throw new Error(wordsResp.error || '加载失败');
 
@@ -498,11 +728,9 @@ async function renderStats() {
     const total = wordsResp.total || words.length;
     const buckets = [0, 0, 0];
     words.forEach(w => { buckets[Math.min(2, Math.max(0, w.mastery || 0))]++; });
-    const dueResp = await chrome.runtime.sendMessage({
-      type: 'GET_WORDS', options: { due: new Date().toISOString(), limit: 1 }
-    });
-    const dueTotal = dueResp.ok ? dueResp.total : 0;
+    const dueTotal = counts?.ok ? counts.total : 0;
     const s = daily?.ok ? daily : { todayCount: 0, streak: 0 };
+    const history = hist?.ok ? hist.history : {};
     // bars are over the words actually counted (≤5000 fetched), so they fill to 100%
     const counted = buckets[0] + buckets[1] + buckets[2];
     const pct = (n) => counted ? Math.round(n / counted * 100) : 0;
@@ -512,7 +740,7 @@ async function renderStats() {
         <div class="stat-tile"><div class="stat-num">${s.todayCount || 0}</div><div class="stat-label">今日复习</div></div>
         <div class="stat-tile"><div class="stat-num">${s.streak || 0}</div><div class="stat-label">连续打卡(天)</div></div>
         <div class="stat-tile"><div class="stat-num">${total}</div><div class="stat-label">总词数</div></div>
-        <div class="stat-tile"><div class="stat-num">${dueTotal}</div><div class="stat-label">待复习</div></div>
+        <div class="stat-tile"><div class="stat-num">${dueTotal}</div><div class="stat-label">今日待学</div></div>
       </div>
       <div class="mastery-overview">
         <div class="mastery-bar">
@@ -525,7 +753,10 @@ async function renderStats() {
           <span><i class="dot seg-1"></i>学习中 ${buckets[1]}</span>
           <span><i class="dot seg-2"></i>已掌握 ${buckets[2]}</span>
         </div>
-      </div>`;
+      </div>
+      ${heatmapHtml(history)}
+      ${forecastHtml(words)}
+      ${growthHtml(words)}`;
   } catch (e) {
     el.innerHTML = `<div class="empty-state">无法加载统计：${escapeHtml(e.message)}</div>`;
   }
@@ -565,21 +796,22 @@ async function startPronounce() {
   const area = document.getElementById('pronounce-area');
   const empty = document.getElementById('pronounce-empty');
 
-  const options = scope === 'due'
-    ? { due: new Date().toISOString(), sort: 'due_date.asc', limit: 500 }
-    : { sort: 'created_at.desc', limit: 500 };
-  if (tag) options.tag = tag;
-
   try {
-    const resp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
-    if (!resp.ok) throw new Error(resp.error || '加载失败');
-    let words = resp.data.filter(w => w.word);
-    if (scope === 'due') words = words.slice(0, await dailyLimit());
+    let words;
+    if (scope === 'due') {
+      words = (await fetchDueSession({ tag })).cards.filter(w => w.word);
+    } else {
+      const options = { sort: 'created_at.desc', limit: 500 };
+      if (tag) options.tag = tag;
+      const resp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
+      if (!resp.ok) throw new Error(resp.error || '加载失败');
+      words = resp.data.filter(w => w.word);
+    }
     if (!words.length) {
       area.classList.add('hidden');
       empty.classList.remove('hidden');
       empty.innerHTML = scope === 'due'
-        ? '<p>今天没有到期需要练习的单词 🎉</p>'
+        ? '<p>今天没有待学的单词需要练习 🎉</p>'
         : '<p>词库为空，先添加一些单词</p>';
       return;
     }
@@ -708,10 +940,139 @@ function nextPron() {
     document.getElementById('pronounce-area').classList.add('hidden');
     const empty = document.getElementById('pronounce-empty');
     empty.classList.remove('hidden');
+    celebrate();
     empty.innerHTML = '<p>本轮发音练习完成 🎉</p>';
     updateDueCount();
   }
 }
 
-// Init — load library on start
-loadWordLibrary();
+// ============================================================
+// 阅读 (article word extraction)
+// ============================================================
+let readingItems = []; // [{word, translation, pos, freq_rank, context}]
+
+function splitSentences(text) {
+  return text.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]*/g) || [];
+}
+
+// first sentence of the article containing the word → saved as the word's context
+function findContext(sentences, word) {
+  let re;
+  try {
+    re = new RegExp(`\\b${String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+  } catch {
+    return '';
+  }
+  const hit = sentences.find(s => re.test(s));
+  return hit ? hit.trim().slice(0, 300) : '';
+}
+
+document.getElementById('btn-analyze-article').addEventListener('click', async () => {
+  const text = document.getElementById('reading-input').value.trim();
+  const statusEl = document.getElementById('reading-status');
+  const resultsEl = document.getElementById('reading-results');
+  const btn = document.getElementById('btn-analyze-article');
+  if (text.length < 40) {
+    statusEl.textContent = '请先粘贴一段英文文章（至少几句话）';
+    return;
+  }
+
+  btn.disabled = true;
+  resultsEl.classList.add('hidden');
+  statusEl.textContent = '正在提取候选词…';
+
+  try {
+    // 1) tokenize, dedupe, drop stopwords/short words
+    const tokens = (text.match(/[A-Za-z][a-zA-Z'’-]{2,}/g) || []).map(w => w.toLowerCase());
+    const uniq = [...new Set(tokens)].filter(w => w.length >= 3 && !STOPWORDS.has(w));
+    // 2) drop words already in the library
+    const libResp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } });
+    const known = new Set((libResp.ok ? libResp.data : []).map(w => w.word.toLowerCase()));
+    const candidates = uniq.filter(w => !known.has(w));
+    if (candidates.length === 0) {
+      statusEl.textContent = '没有找到词库以外的生词 🎉';
+      return;
+    }
+
+    // 3) Gemini lemmatizes, filters the too-easy ones, translates the rest
+    statusEl.textContent = `AI 正在分析 ${Math.min(candidates.length, 120)} 个候选词…`;
+    const resp = await chrome.runtime.sendMessage({
+      type: 'ANALYZE_ARTICLE', words: candidates, excerpt: text.slice(0, 1500)
+    });
+    if (!resp.ok) throw new Error(resp.error || '分析失败');
+
+    const sentences = splitSentences(text);
+    readingItems = resp.data
+      .filter(it => it.word && !known.has(String(it.word).toLowerCase()))
+      .map(it => ({ ...it, context: findContext(sentences, it.word) }));
+    if (readingItems.length === 0) {
+      statusEl.textContent = 'AI 没有挑出值得收录的生词';
+      return;
+    }
+
+    statusEl.textContent = `找到 ${readingItems.length} 个值得学的生词`;
+    document.getElementById('reading-list').innerHTML = readingItems.map((it, i) => `
+      <label class="reading-item">
+        <input type="checkbox" class="reading-check" data-i="${i}" checked>
+        <span class="reading-word">${escapeHtml(it.word)}</span>
+        <span class="reading-pos">${escapeHtml(it.pos || '')}</span>
+        <span class="reading-tr">${escapeHtml(it.translation || '')}</span>
+      </label>`).join('');
+    document.getElementById('reading-select-all').checked = true;
+    resultsEl.classList.remove('hidden');
+  } catch (e) {
+    statusEl.textContent = `分析失败：${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('reading-select-all').addEventListener('change', (e) => {
+  document.querySelectorAll('.reading-check').forEach(cb => { cb.checked = e.target.checked; });
+});
+
+document.getElementById('btn-save-article-words').addEventListener('click', async () => {
+  const statusEl = document.getElementById('reading-status');
+  const checked = [...document.querySelectorAll('.reading-check:checked')]
+    .map(cb => readingItems[cb.dataset.i])
+    .filter(Boolean);
+  if (checked.length === 0) {
+    statusEl.textContent = '请先勾选要入库的生词';
+    return;
+  }
+  const tag = document.getElementById('reading-tag').value.trim();
+  const btn = document.getElementById('btn-save-article-words');
+  btn.disabled = true;
+  statusEl.textContent = `正在入库 ${checked.length} 个生词…`;
+
+  try {
+    const words = checked.map(it => ({
+      word: it.word,
+      translation: it.translation || null,
+      pos: it.pos || null,
+      freq_rank: it.freq_rank || null,
+      context: it.context || null,
+      tags: tag || null
+    }));
+    // save fast (skipEnrich), then let the background queue fill in
+    // phonetics/examples via Gemini
+    const resp = await chrome.runtime.sendMessage({ type: 'IMPORT_WORDS', words, skipEnrich: true });
+    if (resp.ok) {
+      celebrate();
+      chrome.runtime.sendMessage({ type: 'ENRICH_WORDS' }).catch(() => {});
+      statusEl.textContent = `入库完成：新增 ${resp.saved} 个`
+        + (resp.skipped ? `，跳过已有 ${resp.skipped} 个` : '')
+        + '，例句等数据正在后台补全';
+      document.getElementById('reading-results').classList.add('hidden');
+    } else {
+      statusEl.textContent = `入库失败：${resp.error}`;
+    }
+  } catch (e) {
+    statusEl.textContent = `入库失败：${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Init — the 今日 dashboard is the default tab
+renderToday();
