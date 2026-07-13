@@ -16,7 +16,9 @@ of this repository. The extension is the entire project.
 ## Architecture
 
 No framework, no build step. Load the repo root as an unpacked extension in Chrome
-(`chrome://extensions` → Load unpacked) and reload after editing.
+(`chrome://extensions` → Load unpacked) and reload after editing. The only third-party code is
+the pre-built pdf.js in `lib/vendor/` (committed as-is, not built here) used by the 阅读 tab's
+PDF upload.
 
 All UI surfaces send messages to the background service worker; **no frontend calls external
 APIs directly**:
@@ -98,8 +100,11 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   sentence boundaries; grammar analysis runs up to 3 chunks and dedupes points by name.
   Each finished session is snapshotted to `storage.local` `readingHistory` (≤10, newest first)
   and replayable view-only from the 历史精读 dropdown (`paintVocab`/`paintTranslation`/
-  `paintGrammar` are pure painters shared by live analysis and replay). PDF upload is not yet
-  implemented.
+  `paintGrammar` are pure painters shared by live analysis and replay). **PDF upload**: the
+  上传 PDF button extracts text with pdf.js (`lib/vendor/pdf.min.mjs` + `pdf.worker.min.mjs`,
+  the project's only vendored dependency, dynamic-imported lazily on first use so it never
+  weighs down page load; workerSrc via `chrome.runtime.getURL`, same-origin so no
+  `web_accessible_resources` needed) and drops it into the reading textarea (≤30 pages).
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写 / 例句填空 (cloze,
   needs examples; `buildClozeQuestion`/`clozeSentence`) / 听写整句 (dictation, graded by
   `similarity` from lib/pronunciation.js at ≥0.85). Pure question generation in `lib/quiz.js`;

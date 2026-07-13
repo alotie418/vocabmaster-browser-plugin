@@ -972,6 +972,66 @@ function findContext(sentences, term) {
 
 document.getElementById('btn-analyze-article').addEventListener('click', startCloseReading);
 
+// ---- PDF upload → extract text into the reading input ----
+// pdf.js is loaded lazily (≈400KB) only when a PDF is actually opened, so it
+// never weighs down the normal page load.
+let pdfjsLibPromise = null;
+function loadPdfjs() {
+  if (!pdfjsLibPromise) {
+    pdfjsLibPromise = import('./lib/vendor/pdf.min.mjs').then(mod => {
+      // extension page is same-origin with the worker file — no web_accessible_resources needed
+      mod.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/vendor/pdf.worker.min.mjs');
+      return mod;
+    });
+  }
+  return pdfjsLibPromise;
+}
+
+async function extractPdfText(file) {
+  const pdfjs = await loadPdfjs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjs.getDocument({ data }).promise;
+  const parts = [];
+  const MAX_PAGES = 30; // bound work on huge PDFs
+  for (let p = 1; p <= Math.min(pdf.numPages, MAX_PAGES); p++) {
+    const content = await (await pdf.getPage(p)).getTextContent();
+    parts.push(content.items.map(it => it.str).join(' '));
+  }
+  return { text: parts.join('\n').replace(/\s+\n/g, '\n').trim(), pages: pdf.numPages, read: Math.min(pdf.numPages, MAX_PAGES) };
+}
+
+document.getElementById('btn-upload-pdf').addEventListener('click', () => {
+  document.getElementById('pdf-file-input').click();
+});
+
+document.getElementById('pdf-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+  const statusEl = document.getElementById('reading-status');
+  const btn = document.getElementById('btn-upload-pdf');
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = '解析中…';
+  statusEl.textContent = '正在从 PDF 提取文字…';
+  try {
+    const { text, pages, read } = await extractPdfText(file);
+    if (!text || text.length < 20) {
+      statusEl.textContent = 'PDF 里没找到可提取的文字（可能是扫描图片型 PDF）';
+    } else {
+      document.getElementById('reading-input').value = text;
+      statusEl.textContent = read < pages
+        ? `已提取前 ${read}/${pages} 页，点「开始精读」`
+        : `已提取 ${pages} 页文字，点「开始精读」`;
+    }
+  } catch (err) {
+    statusEl.textContent = `PDF 解析失败：${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
 async function startCloseReading() {
   const text = document.getElementById('reading-input').value.trim();
   const statusEl = document.getElementById('reading-status');
