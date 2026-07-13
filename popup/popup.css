@@ -507,16 +507,16 @@ body {
 }
 
 .flashcard {
-  perspective: 600px;
-  height: 220px;
+  perspective: 800px;
   cursor: pointer;
   margin-bottom: 12px;
 }
 
+/* Grid-stack both faces in one cell so the card auto-sizes to its content
+   (the back's enrichment + examples) instead of clipping at a fixed height;
+   the tab panel scrolls if a card runs long. */
 .flashcard-inner {
-  width: 100%;
-  height: 100%;
-  position: relative;
+  display: grid;
   transition: transform 0.5s;
   transform-style: preserve-3d;
 }
@@ -527,9 +527,8 @@ body {
 
 .flashcard-front,
 .flashcard-back {
-  position: absolute;
-  width: 100%;
-  height: 100%;
+  grid-area: 1 / 1;
+  min-height: 200px;
   backface-visibility: hidden;
   background: #fff;
   border-radius: 12px;
@@ -539,7 +538,6 @@ body {
   justify-content: center;
   align-items: center;
   padding: 20px;
-  overflow-y: auto;
 }
 
 .flashcard-back {
