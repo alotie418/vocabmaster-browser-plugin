@@ -1,7 +1,8 @@
 import { getConfig, isConfigured, hasAIConfig } from '../lib/storage.js';
 import { STOPWORDS } from '../lib/stopwords.js';
 import {
-  callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge, callGeminiArticle,
+  callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge,
+  callArticleVocab, callArticleTranslation, callArticleGrammar,
   aiDelayMs
 } from '../lib/gemini.js';
 import {
@@ -399,25 +400,20 @@ async function handleMessage(message) {
     }
 
     case 'ANALYZE_ARTICLE': {
-      // 阅读 tab: lemmatize/filter/translate candidate words from an article
+      // 精读 tab: read the passage directly, pull out words AND phrases worth learning
       if (!hasAIConfig(config)) {
         return { ok: false, error: '请先配置 AI 模型' };
       }
-      const words = (message.words || []).slice(0, 120); // 3 batches max per article
-      const excerpt = (message.excerpt || '').slice(0, 1500);
+      const chunks = splitPassage(message.passage || '', 250, 8); // ≤250 words/chunk, ≤8 chunks
       const picked = [];
       const seen = new Set();
-      for (let i = 0; i < words.length; i += 40) {
+      for (let i = 0; i < chunks.length; i++) {
         if (i > 0) await new Promise(r => setTimeout(r, aiDelayMs(config))); // provider rate limit
-        broadcast({
-          type: 'ANALYZE_PROGRESS',
-          current: Math.min(i + 40, words.length),
-          total: words.length
-        });
+        broadcast({ type: 'ANALYZE_PROGRESS', current: i + 1, total: chunks.length });
         try {
-          const items = await callGeminiArticle(words.slice(i, i + 40), excerpt, config);
+          const items = await callArticleVocab(chunks[i], config);
           for (const it of items) {
-            const key = (it.word || '').toLowerCase().trim();
+            const key = (it.term || '').toLowerCase().trim();
             if (key && !seen.has(key)) { seen.add(key); picked.push(it); }
           }
         } catch {
@@ -427,20 +423,53 @@ async function handleMessage(message) {
       return { ok: true, data: picked };
     }
 
+    case 'TRANSLATE_ARTICLE': {
+      // 精读 tab: sentence-by-sentence translation
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
+      }
+      const chunks = splitPassage(message.passage || '', 250, 8);
+      const sentences = [];
+      for (let i = 0; i < chunks.length; i++) {
+        if (i > 0) await new Promise(r => setTimeout(r, aiDelayMs(config)));
+        try {
+          const rows = await callArticleTranslation(chunks[i], config);
+          for (const r of rows) if (r && r.en) sentences.push(r);
+        } catch {}
+      }
+      return { ok: true, data: sentences };
+    }
+
+    case 'ANALYZE_ARTICLE_GRAMMAR': {
+      // 精读 tab: key grammar points used in the passage
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
+      }
+      // grammar points come from one pass over a bounded slice (~500 words)
+      const passage = splitPassage(message.passage || '', 500, 1)[0] || '';
+      const points = await callArticleGrammar(passage, config);
+      return { ok: true, data: points };
+    }
+
     case 'GENERATE_GRAMMAR': {
       if (!hasAIConfig(config)) {
         return { ok: false, error: '请先配置 AI 模型' };
       }
-      let wordList = [];
-      try {
-        if (config.apiUrl && config.apiToken && config.userName) {
-          const wordsResp = await dbGetWords(config, { sort: 'created_at.desc' });
-          wordList = wordsResp.data.map(w => w.word);
-        }
-      } catch {}
-      // Shuffle and pick 8 words
-      const shuffled = wordList.sort(() => Math.random() - 0.5);
-      const sample = shuffled.slice(0, Math.min(8, shuffled.length));
+      // Prefer an explicit word list (article study); else sample the library
+      let sample = Array.isArray(message.words) ? message.words.filter(Boolean) : [];
+      if (sample.length === 0) {
+        let wordList = [];
+        try {
+          if (config.apiUrl && config.apiToken && config.userName) {
+            const wordsResp = await dbGetWords(config, { sort: 'created_at.desc' });
+            wordList = wordsResp.data.map(w => w.word);
+          }
+        } catch {}
+        const shuffled = wordList.sort(() => Math.random() - 0.5);
+        sample = shuffled.slice(0, Math.min(8, shuffled.length));
+      } else {
+        sample = sample.slice(0, 8);
+      }
       const exercises = await callGeminiGrammar(sample, message.exerciseType || 'mixed', config);
       return { ok: true, data: exercises };
     }
@@ -585,6 +614,32 @@ async function updateBadge() {
   } catch {
     // network/config issues shouldn't surface on the icon
   }
+}
+
+// ============================================================
+// Article close-reading helpers
+// ============================================================
+// Split a passage into chunks of at most `maxWords` words WITHOUT cutting
+// sentences, capped at `maxChunks` (bounds token cost / long articles are
+// truncated). Sentences longer than maxWords still land whole in one chunk.
+function splitPassage(text, maxWords, maxChunks) {
+  const sentences = String(text).replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]*/g) || [];
+  const chunks = [];
+  let cur = '';
+  let curWords = 0;
+  for (const s of sentences) {
+    const w = s.trim().split(/\s+/).length;
+    if (cur && curWords + w > maxWords) {
+      chunks.push(cur.trim());
+      if (chunks.length >= maxChunks) return chunks;
+      cur = '';
+      curWords = 0;
+    }
+    cur += s;
+    curWords += w;
+  }
+  if (cur.trim() && chunks.length < maxChunks) chunks.push(cur.trim());
+  return chunks;
 }
 
 // ============================================================
