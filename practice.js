@@ -59,9 +59,12 @@ async function afterLibraryChange() {
 
 // Persist each review's schedule and surface it to the daily counter/streak.
 // isNew (first-ever grade) consumes one unit of today's new-word quota.
-function persistReview(word, grade) {
+// produced: this was a correct PRODUCTION attempt (spell/dict/pronounce) — it
+// latches the word's produced flag so "已掌握" can require real recall, not just
+// recognition. Recognition-type reviews pass produced=false.
+function persistReview(word, grade, produced = false) {
   const wasNew = !word.last_reviewed;
-  const fields = computeNextReview(grade, word);
+  const fields = computeNextReview(grade, word, undefined, { produced });
   Object.assign(word, fields);
   // correct drives the retention metric (quiz/pron use good=对 / again=错)
   chrome.runtime.sendMessage({ type: 'UPDATE_REVIEW', id: word.id, fields, isNew: wasNew, correct: grade !== 'again' }).catch(() => {});
@@ -604,7 +607,10 @@ function submitSpelling() {
 // Grade the answer (correct → good, wrong → again), show feedback, reschedule.
 function finishQuizItem(word, correct, answer) {
   if (correct) quizCorrect++;
-  persistReview(word, correct ? 'good' : 'again');
+  // spell / dict are production (you typed the word/sentence); cn2en/en2cn/cloze
+  // are recognition (multiple choice) and don't prove unprompted recall
+  const produced = correct && (quizMode === 'spell' || quizMode === 'dict');
+  persistReview(word, correct ? 'good' : 'again', produced);
 
   // sentence modes also reveal the full example sentence
   const sentence = quizMode === 'dict' ? answer
@@ -809,7 +815,8 @@ let pronPersisted = false; // current item already sent to SRS (guards double-re
 // Review the current word once at most, then advance.
 function reviewCurrentPron() {
   const w = pronQueue[pronIndex];
-  if (w && !pronPersisted) { persistReview(w, 'good'); pronPersisted = true; }
+  // speaking the word (or self-rating you can) is production
+  if (w && !pronPersisted) { persistReview(w, 'good', true); pronPersisted = true; }
   nextPron();
 }
 
@@ -940,8 +947,8 @@ function stopPronRec() {
 function finishPron(w, result) {
   if (pronDone) return;
   pronDone = true;
-  // pass → schedule as reviewed; wrong → no SRS change (don't penalize mic/accent)
-  if (result.pass) { persistReview(w, 'good'); pronPersisted = true; }
+  // pass → schedule as reviewed (speaking is production); wrong → no SRS change (don't penalize mic/accent)
+  if (result.pass) { persistReview(w, 'good', true); pronPersisted = true; }
   const pct = Math.round(result.ratio * 100);
   const fb = document.getElementById('pron-feedback');
   fb.className = 'pronounce-feedback ' + (result.pass ? 'good' : 'bad');

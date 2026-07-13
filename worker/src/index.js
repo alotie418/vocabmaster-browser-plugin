@@ -16,6 +16,8 @@ const WORD_FIELDS = [
   'examples', 'context', 'freq_rank', 'mastery',
   // spaced-repetition scheduling
   'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed',
+  // 1 once the word has been correctly produced (spell/dict/pronounce); gates 已掌握
+  'produced',
   // free-text personal note (flat column; PATCH-only, never inserted)
   'note',
   // organization: delimiter-wrapped tag string, e.g. '|work|toefl|'
@@ -346,15 +348,19 @@ function insertStmt(db, orIgnore = false) {
   return db.prepare(
     `INSERT ${orIgnore ? 'OR IGNORE ' : ''}INTO vocab
      (id, user_id, word, phonetic, pos, translation, meaning_en, examples, context, freq_rank, mastery, created_at,
-      due_date, "interval", ease, reps, lapses, last_reviewed, notes, tags)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      due_date, "interval", ease, reps, lapses, last_reviewed, produced, notes, tags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 }
 
 // These mirror lib/srs.js so mastery stays derived from the schedule. Kept in
 // sync by hand — the Worker bundles only worker/src, so it can't import lib/.
-function masteryFor(interval) {
-  return interval === 0 ? 0 : interval < 7 ? 1 : 2;
+// 已掌握 (2) needs a long interval AND at least one verified production; recognition
+// alone caps at 学习中 (1).
+function masteryFor(interval, produced) {
+  if (interval === 0) return 0;
+  if (interval < 7) return 1;
+  return produced ? 2 : 1;
 }
 // A word imported/migrated with a mastery but no schedule: seed a plausible one
 // so it isn't dumped straight into today's queue as if never learned.
@@ -376,6 +382,9 @@ function insertValues(id, w) {
   const seed = seedFromMastery(w.mastery);
   const interval = w.interval != null ? Math.max(0, parseInt(w.interval)) : seed.interval;
   const reps = w.reps != null ? parseInt(w.reps) : seed.reps;
+  // produced: explicit flag wins; otherwise an import claiming 已掌握 (mastery≥2)
+  // is taken to imply it was produced, so honoring the import keeps it 已掌握.
+  const produced = w.produced != null ? (w.produced ? 1 : 0) : (parseInt(w.mastery) >= 2 ? 1 : 0);
   // A fresh word (interval 0) is due now; a seeded word is due one interval out.
   const dueDate = w.due_date || (interval > 0 ? addDays(createdAt, interval) : createdAt);
   return [
@@ -389,7 +398,7 @@ function insertValues(id, w) {
     normalizeExamples(w.examples),
     w.context || null,
     w.freq_rank ? parseInt(w.freq_rank) : null,
-    masteryFor(interval), // keep mastery consistent with the schedule
+    masteryFor(interval, produced), // keep mastery consistent with schedule + production
     createdAt,
     dueDate,
     interval,
@@ -397,6 +406,7 @@ function insertValues(id, w) {
     reps,
     w.lapses != null ? parseInt(w.lapses) : 0,
     w.last_reviewed || null,
+    produced,
     packNotes(w),
     normalizeTags(w.tags)
   ];
