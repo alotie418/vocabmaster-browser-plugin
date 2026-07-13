@@ -210,21 +210,49 @@
       <div id="stats-area" class="stats-area"></div>
     </section>
 
-    <!-- 阅读 Tab -->
+    <!-- 阅读 Tab（文章精读） -->
     <section id="tab-reading" class="tab-panel">
-      <div class="reading-intro">粘贴一段英文文章，自动找出词库里没有的生词，AI 给出释义后可勾选入库。</div>
+      <div class="reading-intro">粘贴一段英文文章，AI 帮你找出生词短语、逐句翻译、讲解语法，并可用本文出练习题。</div>
       <textarea id="reading-input" rows="8" placeholder="在此粘贴英文文章..."></textarea>
       <div class="reading-controls">
-        <button id="btn-analyze-article" class="btn-primary btn-sm">提取生词</button>
+        <button id="btn-analyze-article" class="btn-primary btn-sm">开始精读</button>
         <span id="reading-status" class="status-bar"></span>
       </div>
+
       <div id="reading-results" class="reading-results hidden">
-        <div class="reading-toolbar">
-          <label class="bulk-all"><input type="checkbox" id="reading-select-all" checked> 全选</label>
-          <input type="text" id="reading-tag" placeholder="标签（可选）">
-          <button id="btn-save-article-words" class="btn-primary btn-sm">入库所选</button>
+        <!-- 生词 & 短语 -->
+        <div class="reading-block">
+          <div class="reading-block-title">📚 生词 &amp; 短语</div>
+          <div id="reading-vocab-body" class="reading-block-body"></div>
+          <div id="reading-vocab-toolbar" class="reading-toolbar hidden">
+            <label class="bulk-all"><input type="checkbox" id="reading-select-all" checked> 全选</label>
+            <input type="text" id="reading-tag" placeholder="标签（可选）">
+            <button id="btn-save-article-words" class="btn-primary btn-sm">入库所选</button>
+          </div>
+          <div id="reading-list" class="reading-list"></div>
         </div>
-        <div id="reading-list" class="reading-list"></div>
+
+        <!-- 全文翻译 -->
+        <div class="reading-block">
+          <div class="reading-block-title">🌐 全文翻译</div>
+          <div id="reading-translation" class="reading-block-body"></div>
+        </div>
+
+        <!-- 语法点 -->
+        <div class="reading-block">
+          <div class="reading-block-title">📝 语法点</div>
+          <div id="reading-grammar" class="reading-block-body"></div>
+        </div>
+
+        <!-- 练习 -->
+        <div class="reading-block">
+          <div class="reading-block-title">✏️ 练习</div>
+          <div class="reading-block-body">
+            <button id="btn-reading-exercises" class="btn-secondary btn-sm">用本文生词出练习题</button>
+            <div id="reading-exercise-stats" class="grammar-stats hidden"></div>
+          </div>
+          <div id="reading-exercise-area"></div>
+        </div>
       </div>
     </section>
 

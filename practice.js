@@ -7,7 +7,6 @@ import { computeNextReview } from './lib/srs.js';
 import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
 import { bestScore, similarity } from './lib/pronunciation.js';
 import { getConfig } from './lib/storage.js';
-import { STOPWORDS } from './lib/stopwords.js';
 
 // ============================================================
 // Tab Switching
@@ -947,19 +946,20 @@ function nextPron() {
 }
 
 // ============================================================
-// 阅读 (article word extraction)
+// 阅读 (article close-reading workbench)
 // ============================================================
-let readingItems = []; // [{word, translation, pos, freq_rank, context}]
+let readingItems = [];    // [{term, kind, translation, pos, freq_rank, context}]
+let readingArticleWords = []; // vocab terms used to generate exercises
 
 function splitSentences(text) {
   return text.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]*/g) || [];
 }
 
-// first sentence of the article containing the word → saved as the word's context
-function findContext(sentences, word) {
+// first sentence of the article containing the term → saved as its context
+function findContext(sentences, term) {
   let re;
   try {
-    re = new RegExp(`\\b${String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+    re = new RegExp(`\\b${String(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
   } catch {
     return '';
   }
@@ -967,7 +967,9 @@ function findContext(sentences, word) {
   return hit ? hit.trim().slice(0, 300) : '';
 }
 
-document.getElementById('btn-analyze-article').addEventListener('click', async () => {
+document.getElementById('btn-analyze-article').addEventListener('click', startCloseReading);
+
+async function startCloseReading() {
   const text = document.getElementById('reading-input').value.trim();
   const statusEl = document.getElementById('reading-status');
   const resultsEl = document.getElementById('reading-results');
@@ -978,54 +980,103 @@ document.getElementById('btn-analyze-article').addEventListener('click', async (
   }
 
   btn.disabled = true;
-  resultsEl.classList.add('hidden');
-  statusEl.textContent = '正在提取候选词…';
+  resultsEl.classList.remove('hidden');
+  // reset each block to a loading state
+  document.getElementById('reading-vocab-body').innerHTML = '<div class="loading">分析生词短语</div>';
+  document.getElementById('reading-vocab-toolbar').classList.add('hidden');
+  document.getElementById('reading-list').innerHTML = '';
+  document.getElementById('reading-translation').innerHTML = '<div class="loading">翻译中</div>';
+  document.getElementById('reading-grammar').innerHTML = '<div class="loading">分析语法</div>';
+  document.getElementById('reading-exercise-area').innerHTML = '';
+  document.getElementById('reading-exercise-stats').classList.add('hidden');
+  document.getElementById('btn-reading-exercises').disabled = true;
+  readingItems = [];
+  readingArticleWords = [];
 
+  // known-word set for de-duping vocab against the library
+  let known = new Set();
   try {
-    // 1) tokenize, dedupe, drop stopwords/short words
-    const tokens = (text.match(/[A-Za-z][a-zA-Z'’-]{2,}/g) || []).map(w => w.toLowerCase());
-    const uniq = [...new Set(tokens)].filter(w => w.length >= 3 && !STOPWORDS.has(w));
-    // 2) drop words already in the library
     const libResp = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } });
-    const known = new Set((libResp.ok ? libResp.data : []).map(w => w.word.toLowerCase()));
-    const candidates = uniq.filter(w => !known.has(w));
-    if (candidates.length === 0) {
-      statusEl.textContent = '没有找到词库以外的生词 🎉';
-      return;
-    }
+    known = new Set((libResp.ok ? libResp.data : []).map(w => w.word.toLowerCase()));
+  } catch {}
 
-    // 3) Gemini lemmatizes, filters the too-easy ones, translates the rest
-    statusEl.textContent = `AI 正在分析 ${Math.min(candidates.length, 120)} 个候选词…`;
-    const resp = await chrome.runtime.sendMessage({
-      type: 'ANALYZE_ARTICLE', words: candidates, excerpt: text.slice(0, 1500)
-    });
+  // Run the three analyses in sequence (avoid hammering the provider's rate
+  // limit); each block fills in as soon as its result lands.
+  statusEl.textContent = '正在精读，请稍候…';
+  await renderVocabBlock(text, known);
+  await renderTranslationBlock(text);
+  await renderGrammarBlock(text);
+  statusEl.textContent = '精读完成';
+  btn.disabled = false;
+}
+
+async function renderVocabBlock(text, known) {
+  const body = document.getElementById('reading-vocab-body');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'ANALYZE_ARTICLE', passage: text.slice(0, 12000) });
     if (!resp.ok) throw new Error(resp.error || '分析失败');
-
     const sentences = splitSentences(text);
-    readingItems = resp.data
-      .filter(it => it.word && !known.has(String(it.word).toLowerCase()))
-      .map(it => ({ ...it, context: findContext(sentences, it.word) }));
+    readingItems = (resp.data || [])
+      .filter(it => it.term && !known.has(String(it.term).toLowerCase()))
+      .map(it => ({ ...it, context: findContext(sentences, it.term) }));
+    readingArticleWords = readingItems.map(it => it.term);
+
     if (readingItems.length === 0) {
-      statusEl.textContent = 'AI 没有挑出值得收录的生词';
+      body.innerHTML = '<div class="reading-empty">没有词库以外值得收录的生词短语 🎉</div>';
+      document.getElementById('btn-reading-exercises').disabled = readingArticleWords.length === 0;
       return;
     }
-
-    statusEl.textContent = `找到 ${readingItems.length} 个值得学的生词`;
+    body.innerHTML = `<div class="reading-block-hint">找到 ${readingItems.length} 个生词短语，勾选后入库</div>`;
     document.getElementById('reading-list').innerHTML = readingItems.map((it, i) => `
       <label class="reading-item">
         <input type="checkbox" class="reading-check" data-i="${i}" checked>
-        <span class="reading-word">${escapeHtml(it.word)}</span>
+        <span class="reading-word">${escapeHtml(it.term)}</span>
+        <span class="reading-kind ${it.kind === 'phrase' ? 'kind-phrase' : 'kind-word'}">${it.kind === 'phrase' ? '短语' : '词'}</span>
         <span class="reading-pos">${escapeHtml(it.pos || '')}</span>
         <span class="reading-tr">${escapeHtml(it.translation || '')}</span>
       </label>`).join('');
     document.getElementById('reading-select-all').checked = true;
-    resultsEl.classList.remove('hidden');
+    document.getElementById('reading-vocab-toolbar').classList.remove('hidden');
+    document.getElementById('btn-reading-exercises').disabled = false;
   } catch (e) {
-    statusEl.textContent = `分析失败：${e.message}`;
-  } finally {
-    btn.disabled = false;
+    body.innerHTML = `<div class="reading-empty">生词分析失败：${escapeHtml(e.message)}</div>`;
   }
-});
+}
+
+async function renderTranslationBlock(text) {
+  const el = document.getElementById('reading-translation');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'TRANSLATE_ARTICLE', passage: text.slice(0, 12000) });
+    if (!resp.ok) throw new Error(resp.error || '翻译失败');
+    const rows = resp.data || [];
+    if (rows.length === 0) { el.innerHTML = '<div class="reading-empty">未能生成翻译</div>'; return; }
+    el.innerHTML = rows.map(r => `
+      <div class="reading-sentence">
+        <div class="rs-en">${escapeHtml(r.en)}</div>
+        <div class="rs-zh">${escapeHtml(r.zh || '')}</div>
+      </div>`).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="reading-empty">翻译失败：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function renderGrammarBlock(text) {
+  const el = document.getElementById('reading-grammar');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'ANALYZE_ARTICLE_GRAMMAR', passage: text.slice(0, 12000) });
+    if (!resp.ok) throw new Error(resp.error || '语法分析失败');
+    const points = resp.data || [];
+    if (points.length === 0) { el.innerHTML = '<div class="reading-empty">未能提取语法点</div>'; return; }
+    el.innerHTML = points.map(p => `
+      <div class="reading-grammar-point">
+        <div class="rgp-title">${escapeHtml(p.point || '')}</div>
+        <div class="rgp-desc">${escapeHtml(p.explanation || '')}</div>
+        ${p.example ? `<div class="rgp-example">${escapeHtml(p.example)}</div>` : ''}
+      </div>`).join('');
+  } catch (e) {
+    el.innerHTML = `<div class="reading-empty">语法分析失败：${escapeHtml(e.message)}</div>`;
+  }
+}
 
 document.getElementById('reading-select-all').addEventListener('change', (e) => {
   document.querySelectorAll('.reading-check').forEach(cb => { cb.checked = e.target.checked; });
@@ -1043,11 +1094,11 @@ document.getElementById('btn-save-article-words').addEventListener('click', asyn
   const tag = document.getElementById('reading-tag').value.trim();
   const btn = document.getElementById('btn-save-article-words');
   btn.disabled = true;
-  statusEl.textContent = `正在入库 ${checked.length} 个生词…`;
+  statusEl.textContent = `正在入库 ${checked.length} 个生词短语…`;
 
   try {
     const words = checked.map(it => ({
-      word: it.word,
+      word: it.term,                 // phrases go into the word column too
       translation: it.translation || null,
       pos: it.pos || null,
       freq_rank: it.freq_rank || null,
@@ -1055,7 +1106,7 @@ document.getElementById('btn-save-article-words').addEventListener('click', asyn
       tags: tag || null
     }));
     // save fast (skipEnrich), then let the background queue fill in
-    // phonetics/examples via Gemini
+    // phonetics/examples via the AI provider
     const resp = await chrome.runtime.sendMessage({ type: 'IMPORT_WORDS', words, skipEnrich: true });
     if (resp.ok) {
       celebrate();
@@ -1063,7 +1114,10 @@ document.getElementById('btn-save-article-words').addEventListener('click', asyn
       statusEl.textContent = `入库完成：新增 ${resp.saved} 个`
         + (resp.skipped ? `，跳过已有 ${resp.skipped} 个` : '')
         + '，例句等数据正在后台补全';
-      document.getElementById('reading-results').classList.add('hidden');
+      // keep the reading result visible; just clear the vocab checklist
+      document.getElementById('reading-list').innerHTML = '';
+      document.getElementById('reading-vocab-toolbar').classList.add('hidden');
+      document.getElementById('reading-vocab-body').innerHTML = '<div class="reading-block-hint">已入库 ✓</div>';
     } else {
       statusEl.textContent = `入库失败：${resp.error}`;
     }
@@ -1071,6 +1125,35 @@ document.getElementById('btn-save-article-words').addEventListener('click', asyn
     statusEl.textContent = `入库失败：${e.message}`;
   } finally {
     btn.disabled = false;
+  }
+});
+
+// Generate practice questions from this article's vocabulary (reuses the
+// grammar-card renderer/interaction wholesale).
+const readingExerciseSession = createGrammarSession(document.getElementById('reading-exercise-stats'));
+document.getElementById('btn-reading-exercises').addEventListener('click', async () => {
+  const area = document.getElementById('reading-exercise-area');
+  const btn = document.getElementById('btn-reading-exercises');
+  if (readingArticleWords.length === 0) { area.innerHTML = '<div class="reading-empty">先分析出生词才能出题</div>'; return; }
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = '生成中…';
+  area.innerHTML = '<div class="loading">AI 正在出题</div>';
+  readingExerciseSession.reset();
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'GENERATE_GRAMMAR', exerciseType: 'mixed', words: readingArticleWords
+    });
+    if (!resp.ok) throw new Error(resp.error || '生成失败');
+    const exercises = (resp.data && resp.data.exercises) || [];
+    if (exercises.length === 0) { area.innerHTML = '<div class="reading-empty">未能生成练习题，请重试</div>'; return; }
+    area.innerHTML = exercises.map((ex, i) => renderGrammarCardHtml(ex, i, { numbered: true })).join('');
+    exercises.forEach((ex, i) => bindGrammarCard(area, ex, i, readingExerciseSession, msg => alert(msg)));
+  } catch (e) {
+    area.innerHTML = `<div class="reading-empty">生成失败：${escapeHtml(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
   }
 });
 

@@ -44,8 +44,11 @@ fields — not a review, so it does NOT touch dailyStats/badge), `DELETE_WORD`, 
 `IMPORT_WORDS` (accepts `skipEnrich: true` to save fast and defer Gemini backfill),
 `CLEAR_LIBRARY`, `ENRICH_WORDS` / `ENRICH_STOP` / `ENRICH_STATUS` (alarm-driven resumable
 enrich queue, see below), `ENRICH_ONE` (re-generate one word's AI data from the detail modal),
-`ANALYZE_ARTICLE` (阅读 tab: lemmatize/filter/translate candidate words), `GENERATE_GRAMMAR`,
-`TTS`, `JUDGE_SENTENCE`, `GET_DAILY_STATS` (today's review count, `todayNew`, streak),
+`ANALYZE_ARTICLE` / `TRANSLATE_ARTICLE` / `ANALYZE_ARTICLE_GRAMMAR` (精读 tab: read a passage
+directly → words+phrases / sentence translation / grammar points; each chunks the passage via
+`splitPassage`), `GENERATE_GRAMMAR` (optional `words` param — article study passes the
+passage's vocab, else samples the library), `TTS`, `JUDGE_SENTENCE`,
+`GET_DAILY_STATS` (today's review count, `todayNew`, streak),
 `GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload),
 `GET_REVIEW_HISTORY` (per-day `{r, n}` map for the heatmap), `GET_VOCAB_SET` (light word list
 for on-page highlighting; filters out words <3 chars and `lib/stopwords.js` function words).
@@ -78,11 +81,16 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
 阅读 / 语法 / 数据.
 - **今日 (dashboard, default tab)**: streak greeting, workload tiles (待复习 / 可学新词 /
   已复习 / 新词进度), quick-start buttons, last-7-days heat strip.
-- **阅读 (article extraction)**: paste an article → client-side tokenize + stopword filter +
-  diff against the library → `ANALYZE_ARTICLE` (Gemini lemmatizes/filters/translates, ≤120
-  words in ≤40-word chunks) → checklist with optional tag → `IMPORT_WORDS` with
-  `skipEnrich: true` + auto-started enrich queue backfill. Each saved word carries the first
-  article sentence containing it as `context`.
+- **阅读 (article close-reading)**: paste an article → 「开始精读」runs three AI passes in
+  sequence (each fills its block when ready): ① `ANALYZE_ARTICLE` — the AI reads the passage
+  directly (no client tokenizing) and returns `[{term,kind:'word'|'phrase',translation,pos,
+  freq_rank}]`, so phrasal verbs / idioms / collocations are caught; deduped against the
+  library, checklist入库 via `IMPORT_WORDS` `skipEnrich` + enrich queue (phrases go into the
+  `word` column). ② `TRANSLATE_ARTICLE` — sentence-by-sentence `[{en,zh}]`. ③
+  `ANALYZE_ARTICLE_GRAMMAR` — `[{point,explanation,example}]`. A「用本文出练习」button reuses
+  `GENERATE_GRAMMAR {words}` + the grammar-card renderer to quiz on the article's vocab.
+  `lib/gemini.js` provides `callArticleVocab`/`callArticleTranslation`/`callArticleGrammar`
+  (all take the full config, route via `requestAI`). PDF upload is not yet implemented.
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写 / 例句填空 (cloze,
   needs examples; `buildClozeQuestion`/`clozeSentence`) / 听写整句 (dictation, graded by
   `similarity` from lib/pronunciation.js at ≥0.85). Pure question generation in `lib/quiz.js`;
