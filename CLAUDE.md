@@ -138,7 +138,12 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
 Spaced repetition (SRS): flashcard grading uses SM-2 (`lib/srs.js`, Anki 4-button
 again/hard/good/easy). Each grade computes the next schedule client-side and persists it via
 `UPDATE_REVIEW` → `dbUpdateWord`. The vocab row carries `due_date/interval/ease/reps/lapses/
-last_reviewed`; `mastery` is derived from interval for the library badge. The flashcard
+last_reviewed/produced`; `mastery = masteryFor(interval, produced)` — 已掌握 (2) needs BOTH a
+long interval (≥7d) AND at least one **verified production** (`produced=1`), so recognition-only
+answers (multiple-choice cn2en/en2cn/cloze, flashcard self-grade) cap at 学习中 (1). `produced`
+latches on when a correct **production** review lands: quiz spell/dict, or pronunciation pass /
+self-rate (`persistReview(word, grade, produced)` / `computeNextReview(…, {produced})`). The
+Worker mirrors `masteryFor`; imports claiming `mastery≥2` backfill `produced=1`. The flashcard
 "今日到期" mode requests `GET_WORDS` with `due=<ISO now>` (Worker filters `due_date <= ?`,
 sorts `due_date.asc`); "今日待复习 N" comes from that query's `total`. The shared flashcard
 controller lives in `lib/ui-shared.js` (`createFlashcardSession`) and re-tests forgotten
@@ -259,7 +264,7 @@ CREATE TABLE vocab (
   examples TEXT,                -- JSON text; the Worker API speaks arrays
   context TEXT,
   freq_rank INTEGER,
-  mastery INTEGER DEFAULT 0,    -- 0=unknown, 1=fuzzy, 2=mastered (derived from interval)
+  mastery INTEGER DEFAULT 0,    -- 0=unknown, 1=fuzzy, 2=mastered (interval≥7 AND produced=1)
   created_at TEXT NOT NULL,     -- ISO string, set by the Worker
   -- SM-2 spaced repetition:
   due_date TEXT,                -- ISO; new word defaults to created_at (due now)
@@ -296,7 +301,9 @@ Deploy with `npx wrangler deploy` from `worker/`; set the token with
 
 Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker, for reference)
 plus SQL column adds `migrate-add-srs.sql` (SRS), `migrate-add-notes.sql` (enrichment `notes`),
-`migrate-add-note.sql` (personal `note`), `migrate-add-tags.sql` (`tags`). All the SQL
+`migrate-add-note.sql` (personal `note`), `migrate-add-tags.sql` (`tags`),
+`migrate-add-produced.sql` (`produced` — production-gated mastery; backfills `produced=1` for
+existing `mastery≥2`). All the SQL
 migrations are already applied to production.
 
 ## Safari

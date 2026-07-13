@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS vocab (
   reps INTEGER DEFAULT 0,
   lapses INTEGER DEFAULT 0,
   last_reviewed TEXT,
+  produced INTEGER DEFAULT 0,    -- 1 once correctly produced (spell/dict/pronounce); gates 已掌握
   notes TEXT,                    -- JSON: { synonyms:[], root, mnemonic } enrichment
   note TEXT,                     -- free-text personal note (flat, singular; never packed)
   tags TEXT                      -- delimiter-wrapped tag string, e.g. '|work|toefl|'
