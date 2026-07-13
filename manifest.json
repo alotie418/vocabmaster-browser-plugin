@@ -22,7 +22,8 @@
     "https://api.moonshot.cn/*",
     "https://dashscope.aliyuncs.com/*",
     "https://*.workers.dev/*",
-    "https://translate.google.com/*"
+    "https://translate.google.com/*",
+    "https://dict.youdao.com/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

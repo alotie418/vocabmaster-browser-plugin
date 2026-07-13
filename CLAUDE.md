@@ -177,9 +177,14 @@ stripped before lookup.
   (5GB, 5M reads/day, 100K writes/day, never pauses). The Worker authenticates every request
   with `Authorization: Bearer <API_TOKEN>` (a wrangler secret). D1 database name:
   `vocabmaster`, id `affe71ab-6fcb-47a6-a634-8f33358b952e`.
-- **Pronunciation**: Google Translate TTS fetched by the service worker (base64 MP3 back to the
-  page), with Web Speech API as fallback — see `lib/speech.js` + `googleTTS()` in the service
-  worker. The `translate.google.com` host permission exists for this.
+- **Pronunciation**: `TTS` message → `fetchTTS()` in the service worker tries a fallback chain
+  of unofficial free MP3 endpoints: Youdao dictionary (`dict.youdao.com/dictvoice`, real human
+  recordings, `type=2` = US; best for vocabulary) → Google Translate TTS
+  (`translate.google.com/translate_tts`). Base64 MP3 returns to the page; on total failure the
+  handler returns `{ ok:false }` and `lib/speech.js` falls back to the Web Speech API
+  (`speechSynthesis`). Host permissions cover both `dict.youdao.com` and `translate.google.com`.
+  (Microsoft Edge neural TTS was evaluated and rejected: its WebSocket endpoint now needs an
+  Edge User-Agent and no Origin header, neither settable from a browser extension.)
 
 ## Config Keys (chrome.storage.sync, via lib/storage.js)
 
