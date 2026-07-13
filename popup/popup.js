@@ -105,7 +105,8 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
   // A non-preset endpoint needs a runtime host permission so the service
   // worker's fetch isn't CORS-blocked (presets ship in the manifest). Ask
   // first — permissions.request must run inside this click gesture.
-  if (obj.aiProvider && obj.aiProvider !== 'gemini' && obj.aiBaseUrl) {
+  // Safari has no permissions API (site access is system-managed) — skip there.
+  if (chrome.permissions && obj.aiProvider && obj.aiProvider !== 'gemini' && obj.aiBaseUrl) {
     try {
       const origin = new URL(obj.aiBaseUrl).origin + '/*';
       const granted = await chrome.permissions.contains({ origins: [origin] });
