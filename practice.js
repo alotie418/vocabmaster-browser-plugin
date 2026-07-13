@@ -63,7 +63,8 @@ function persistReview(word, grade) {
   const wasNew = !word.last_reviewed;
   const fields = computeNextReview(grade, word);
   Object.assign(word, fields);
-  chrome.runtime.sendMessage({ type: 'UPDATE_REVIEW', id: word.id, fields, isNew: wasNew }).catch(() => {});
+  // correct drives the retention metric (quiz/pron use good=对 / again=错)
+  chrome.runtime.sendMessage({ type: 'UPDATE_REVIEW', id: word.id, fields, isNew: wasNew, correct: grade !== 'again' }).catch(() => {});
 }
 
 // ============================================================
@@ -712,6 +713,37 @@ function growthHtml(words) {
   </div>`;
 }
 
+// Memory retention over the last `days`: correct mature reviews / total mature
+// reviews (c / (r - n)). Returns { pct, reviews } or { pct: null } when there's
+// no mature-review data yet.
+function retentionOverDays(history, days) {
+  const cutoff = localDateStr(new Date(Date.now() - (days - 1) * 86400000));
+  let correct = 0, mature = 0;
+  for (const [day, v] of Object.entries(history || {})) {
+    if (day < cutoff) continue;
+    mature += Math.max(0, (v.r || 0) - (v.n || 0));
+    correct += v.c || 0;
+  }
+  return mature > 0 ? { pct: Math.round(correct / mature * 100), reviews: mature } : { pct: null, reviews: 0 };
+}
+
+function retentionHtml(ret) {
+  if (ret.pct == null) {
+    return `<div class="stats-block"><div class="stats-block-title">记忆保持率（近 30 天）</div>
+      <div class="reading-empty">还没有足够的复习数据，复习几天后这里会显示你的记忆保持率。</div></div>`;
+  }
+  // ~85–90% is the healthy SRS band; below → intervals too long, well above → too short
+  const band = ret.pct >= 85 && ret.pct <= 92 ? '刚好' : ret.pct < 85 ? '偏低（间隔可能太长）' : '偏高（复习或许过于频繁）';
+  const cls = ret.pct >= 85 && ret.pct <= 92 ? 'ret-good' : ret.pct < 85 ? 'ret-low' : 'ret-high';
+  return `<div class="stats-block">
+    <div class="stats-block-title">记忆保持率（近 30 天）</div>
+    <div class="retention-row">
+      <span class="retention-pct ${cls}">${ret.pct}%</span>
+      <span class="retention-note">${band} · 基于 ${ret.reviews} 次复习（理想区间 85–90%）</span>
+    </div>
+  </div>`;
+}
+
 async function renderStats() {
   const el = document.getElementById('stats-area');
   el.innerHTML = '<div class="loading">加载中</div>';
@@ -734,6 +766,7 @@ async function renderStats() {
     // bars are over the words actually counted (≤5000 fetched), so they fill to 100%
     const counted = buckets[0] + buckets[1] + buckets[2];
     const pct = (n) => counted ? Math.round(n / counted * 100) : 0;
+    const ret = retentionOverDays(history, 30);
 
     el.innerHTML = `
       <div class="stats-grid">
@@ -742,6 +775,7 @@ async function renderStats() {
         <div class="stat-tile"><div class="stat-num">${total}</div><div class="stat-label">总词数</div></div>
         <div class="stat-tile"><div class="stat-num">${dueTotal}</div><div class="stat-label">今日待学</div></div>
       </div>
+      ${retentionHtml(ret)}
       <div class="mastery-overview">
         <div class="mastery-bar">
           <div class="mastery-seg seg-0" style="width:${pct(buckets[0])}%" title="不会 ${buckets[0]}"></div>

@@ -1161,6 +1161,12 @@ html[data-theme-resolved="dark"] .btn-danger:hover { background: #3a1a22; }
   color: var(--vm-muted);
   margin-bottom: 12px;
 }
+.retention-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.retention-pct { font-size: 32px; font-weight: 700; }
+.retention-pct.ret-good { color: #4CAF50; }
+.retention-pct.ret-low { color: #f44336; }
+.retention-pct.ret-high { color: #FF9800; }
+.retention-note { font-size: 13px; color: var(--vm-muted); }
 .hm-cell {
   display: inline-block;
   width: 11px;
