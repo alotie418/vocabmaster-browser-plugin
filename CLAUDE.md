@@ -63,7 +63,11 @@ function words), and the grammar-point library (语法点库, `grammar_points` D
 `slim` = drop big JSON columns), `UPDATE_GRAMMAR_POINT` (whitelisted to
 explanation/examples/exercises/topic — records 错题, never touches SRS/dailyStats),
 `DELETE_GRAMMAR_POINT`, `GENERATE_GRAMMAR_FOR_POINT` (on-demand exercises for one point;
-takes the full point object, merges into its pool via `capExercisePool`, PATCHes).
+takes the full point object, merges into its pool via `capExercisePool`, PATCHes),
+`UPDATE_GRAMMAR_REVIEW` (grammar SRS write-back: SM-2 fields + mutated exercises array in one
+PATCH; bumps `dailyStats.count`/`grammarCount` — never `newCount`/`reviewHistory`, whose
+new-word-quota and retention semantics are strictly vocab; re-kicks `grammarGenTick` when the
+pool runs low).
 Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
 `ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
@@ -91,6 +95,21 @@ each point's pool with `callGrammarPointExercises` (2 fill + 1 correct + 1 compo
 with standard sub-point names); AI prompts constrain `topic` to its slugs and push short standard
 point names so the per-user NOCASE unique index dedups repeats. The practice 语法 tab lists the
 library (slim fetch, topic chip + mastery + delete).
+
+**Grammar review (语法复习)**: due grammar points (`fetchDueGrammarSession` in lib/ui-shared.js,
+due + `due_date.asc`, session cap 20) are reviewed at the top of the practice 语法 tab
+(`startGrammarReview`). The exercise IS the recall test (no flip/self-grade): pick order =
+oldest 错题 → the mastery-unlocking compose (when `produced=0 && interval>=3`) → freshest unused
+non-compose → least-served → live `GENERATE_GRAMMAR_FOR_POINT`. Auto-grade correct→`good` /
+wrong→`again` (wrong re-flags the entry `missed`); `produced` latches only on a compose pass
+(JUDGE_SENTENCE `correct`), mirroring vocab's production-gated mastery; one grade per point per
+session (first graded action wins). `renderGrammarCardHtml`/`bindGrammarCard` take
+`mode:'review'`, which makes 改错 answerable: typed input graded by `similarity` ≥0.85 AND
+closer-to-corrected-than-to-error (plain similarity can't discriminate — the error sentence is
+already ~90% similar). Grammar due counts ride `GET_DUE_COUNTS` (`grammarDue`, badge total, 今日
+tile + quick-start, flashcard/popup 待复习 labels) with a `.catch(()=>({total:0}))` so an old
+Worker degrades to vocab-only counts; the 数据 tab shows a grammar summary line
+(`grammarStatLine`).
 
 The library list (`renderWordList` in `lib/ui-shared.js`) is paginated (50/page,
 `limit`+`offset`, 加载更多 button) and opens a detail+edit modal on row click
@@ -153,7 +172,8 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   meaning), a 26-week review heatmap (from `reviewHistory`), a 7-day due forecast, and a
   cumulative library growth curve (client-side from `created_at`).
 - **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats`
-  (day/count/newCount/streak) and the per-day `reviewHistory` map (pruned at ~400 days);
+  (day/count/newCount/grammarCount/streak) and the per-day `reviewHistory` map (pruned at
+  ~400 days); `UPDATE_GRAMMAR_REVIEW` bumps count/grammarCount only (`recordReview(kind,…)`);
   a `chrome.alarms` tick + save/review/clear refresh the toolbar badge with today's workload
   (`GET_DUE_COUNTS`; needs the `alarms` permission). Due sessions are capped by
   `dailyReviewLimit` (reviews) and `dailyNewLimit` (new words).

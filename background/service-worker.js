@@ -181,7 +181,22 @@ async function handleMessage(message) {
       await dbUpdateWord(message.id, message.fields, config);
       // isNew: the card had never been reviewed before this grade (counts
       // against the daily new-word quota). correct: drives the retention metric.
-      await recordReview(!!message.isNew, message.correct !== false);
+      await recordReview('vocab', !!message.isNew, message.correct !== false);
+      updateBadge();
+      return { ok: true };
+    }
+
+    case 'UPDATE_GRAMMAR_REVIEW': {
+      // Grammar review write-back: fields = SM-2 output from lib/srs.js plus
+      // the mutated exercises array (one PATCH covers schedule + 错题 bookkeeping).
+      // Counts toward 打卡 (dailyStats) but never reviewHistory (vocab-only).
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      await dbUpdateGrammarPoint(message.id, message.fields, config);
+      await recordReview('grammar', false, message.correct !== false);
+      // reviews consume the pool — top it back up in the background
+      if (freshCount(message.fields?.exercises) < 2) startGrammarGen();
       updateBadge();
       return { ok: true };
     }
@@ -205,10 +220,11 @@ async function handleMessage(message) {
       const today = localDate();
       const todayCount = dailyStats.day === today ? (dailyStats.count || 0) : 0;
       const todayNew = dailyStats.day === today ? (dailyStats.newCount || 0) : 0;
+      const todayGrammar = dailyStats.day === today ? (dailyStats.grammarCount || 0) : 0;
       let streak = dailyStats.streak || 0;
       // streak is broken if the last active day was neither today nor yesterday
       if (dailyStats.day && dailyStats.day !== today && dailyStats.day !== yesterday(today)) streak = 0;
-      return { ok: true, todayCount, todayNew, streak };
+      return { ok: true, todayCount, todayNew, todayGrammar, streak };
     }
 
     case 'GET_DUE_COUNTS': {
@@ -602,61 +618,73 @@ function yesterday(dateStr) {
 
 // Bump today's review count and roll the streak on the first review of a new day.
 // Serialized so concurrent reviews can't clobber each other's read-modify-write.
+// kind: 'vocab' | 'grammar' — grammar reviews count toward 打卡 (count/streak)
+// but NEVER touch newCount or reviewHistory, whose semantics (new-word quota,
+// retention = c/(r−n)) are strictly vocab.
 let reviewLock = Promise.resolve();
-function recordReview(isNew, correct) {
-  const run = () => doRecordReview(isNew, correct);
+function recordReview(kind, isNew, correct) {
+  const run = () => doRecordReview(kind, isNew, correct);
   reviewLock = reviewLock.then(run, run);
   return reviewLock;
 }
-async function doRecordReview(isNew, correct) {
+async function doRecordReview(kind, isNew, correct) {
   const { dailyStats = {}, reviewHistory = {} } =
     await chrome.storage.local.get(['dailyStats', 'reviewHistory']);
   const today = localDate();
   let count = dailyStats.count || 0;
   let newCount = dailyStats.newCount || 0;
+  let grammarCount = dailyStats.grammarCount || 0;
   let streak = dailyStats.streak || 0;
   if (dailyStats.day !== today) {
     streak = dailyStats.day === yesterday(today) ? streak + 1 : 1;
     count = 0;
     newCount = 0;
+    grammarCount = 0;
   }
   count += 1;
-  if (isNew) newCount += 1;
+  if (kind === 'grammar') {
+    grammarCount += 1;
+  } else {
+    if (isNew) newCount += 1;
 
-  // Per-day history (r = reviews, n = new words, c = mature-card correct answers).
-  // Retention = c / (r - n): only already-learned cards count — a new word's
-  // first grade isn't "retention". Kept ~400 days so the entry stays small.
-  const day = reviewHistory[today] || { r: 0, n: 0, c: 0 };
-  day.r += 1;
-  if (isNew) day.n += 1;
-  else if (correct) day.c = (day.c || 0) + 1;
-  reviewHistory[today] = day;
-  const cutoff = localDate(new Date(Date.now() - 400 * 86400000));
-  for (const k of Object.keys(reviewHistory)) {
-    if (k < cutoff) delete reviewHistory[k];
+    // Per-day history (r = reviews, n = new words, c = mature-card correct answers).
+    // Retention = c / (r - n): only already-learned cards count — a new word's
+    // first grade isn't "retention". Kept ~400 days so the entry stays small.
+    const day = reviewHistory[today] || { r: 0, n: 0, c: 0 };
+    day.r += 1;
+    if (isNew) day.n += 1;
+    else if (correct) day.c = (day.c || 0) + 1;
+    reviewHistory[today] = day;
+    const cutoff = localDate(new Date(Date.now() - 400 * 86400000));
+    for (const k of Object.keys(reviewHistory)) {
+      if (k < cutoff) delete reviewHistory[k];
+    }
   }
 
   await chrome.storage.local.set({
-    dailyStats: { day: today, count, newCount, streak },
+    dailyStats: { day: today, count, newCount, grammarCount, streak },
     reviewHistory
   });
 }
 
-// Today's workload: due review cards plus the remaining new-word quota.
-// "New" = never reviewed (last_reviewed IS NULL); new words no longer clog
-// the due queue — they enter at dailyNewLimit per day.
+// Today's workload: due review cards plus the remaining new-word quota,
+// plus due grammar points. "New" = never reviewed (last_reviewed IS NULL);
+// new words no longer clog the due queue — they enter at dailyNewLimit per day.
 async function getDueCounts(config) {
   const now = new Date().toISOString();
-  const [rev, neu] = await Promise.all([
+  const [rev, neu, gram] = await Promise.all([
     dbGetWords(config, { state: 'review', due: now, limit: 1 }),
-    dbGetWords(config, { state: 'new', limit: 1 })
+    dbGetWords(config, { state: 'new', limit: 1 }),
+    // tolerate a Worker without /grammar yet: degrade to vocab-only counts
+    dbGetGrammarPoints(config, { due: now, limit: 1, slim: true }).catch(() => ({ total: 0 }))
   ]);
   const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
   const todayNew = dailyStats.day === localDate() ? (dailyStats.newCount || 0) : 0;
   const limit = parseInt(config.dailyNewLimit);
   const quota = Number.isFinite(limit) && limit > 0 ? Math.max(0, limit - todayNew) : neu.total;
   const news = Math.min(neu.total, quota);
-  return { reviews: rev.total, news, total: rev.total + news };
+  const grammarDue = gram.total || 0;
+  return { reviews: rev.total, news, grammarDue, total: rev.total + news + grammarDue };
 }
 
 // Once a day, at/after the chosen hour, notify if words are due and not yet reviewed today.
@@ -686,7 +714,7 @@ async function maybeReviewReminder() {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'VocabMaster 复习提醒',
-      message: `今日还有 ${total} 个单词待学习，点击开始 →`,
+      message: `今日还有 ${total} 项学习任务，点击开始 →`,
       priority: 1
     });
     await chrome.storage.local.set({ lastReminderDay: today });
