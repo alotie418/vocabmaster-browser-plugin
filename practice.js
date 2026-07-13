@@ -796,9 +796,60 @@ async function renderStats() {
       </div>
       ${heatmapHtml(history)}
       ${forecastHtml(words)}
-      ${growthHtml(words)}`;
+      ${growthHtml(words)}
+      <div id="leech-board"></div>`;
+    renderLeechBoard();
   } catch (e) {
     el.innerHTML = `<div class="empty-state">无法加载统计：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// 顽固词 (leeches): words forgotten many times (high lapses) — repetition isn't
+// working, so offer to have the AI re-frame them (fresh mnemonic + examples).
+const LEECH_MIN_LAPSES = 4;
+async function renderLeechBoard() {
+  const board = document.getElementById('leech-board');
+  if (!board) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'GET_WORDS', options: { sort: 'lapses.desc', limit: 20 }
+    });
+    const leeches = (resp.ok ? resp.data : []).filter(w => (w.lapses || 0) >= LEECH_MIN_LAPSES);
+    if (leeches.length === 0) { board.innerHTML = ''; return; }
+    board.innerHTML = `<div class="stats-block">
+      <div class="stats-block-title">顽固词（屡记屡忘 · 遗忘 ≥${LEECH_MIN_LAPSES} 次）</div>
+      <div class="leech-list">${leeches.map((w, i) => `
+        <div class="leech-item" data-i="${i}">
+          <span class="leech-word">${escapeHtml(w.word)}</span>
+          <span class="leech-lapses">忘 ${w.lapses} 次</span>
+          <span class="leech-tr">${escapeHtml(w.translation || '')}</span>
+          <button class="btn-secondary btn-sm btn-reform" data-i="${i}">AI 换记法</button>
+        </div>`).join('')}</div>
+    </div>`;
+    board.querySelectorAll('.btn-reform').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const w = leeches[btn.dataset.i];
+        btn.disabled = true;
+        btn.textContent = '生成中…';
+        try {
+          const r = await chrome.runtime.sendMessage({ type: 'ENRICH_ONE', word: w, reform: true });
+          if (r.ok) {
+            btn.textContent = '已换 ✓';
+            const row = btn.closest('.leech-item');
+            row.insertAdjacentHTML('beforeend',
+              `<div class="leech-mnemonic">${escapeHtml(r.data.mnemonic || '（无助记）')}</div>`);
+          } else {
+            btn.disabled = false; btn.textContent = 'AI 换记法';
+            alert(r.error || '换记法失败');
+          }
+        } catch {
+          btn.disabled = false; btn.textContent = 'AI 换记法';
+          alert('换记法失败');
+        }
+      });
+    });
+  } catch {
+    board.innerHTML = '';
   }
 }
 

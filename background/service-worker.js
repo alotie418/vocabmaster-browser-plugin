@@ -390,13 +390,15 @@ async function handleMessage(message) {
     }
 
     case 'ENRICH_ONE': {
-      // Re-generate one word's AI data from the detail modal
+      // Re-generate one word's AI data. reform:true = overwrite the memory aids
+      // (mnemonic/examples/synonyms/root) for a stubborn word — the meaning is
+      // fine, the way it was framed just didn't stick.
       if (!hasAIConfig(config)) {
         return { ok: false, error: '请先配置 AI 模型' };
       }
       const w = message.word || {};
       if (!w.id || !w.word) return { ok: false, error: '缺少单词数据' };
-      const fields = await enrichOneWord(w, config);
+      const fields = await enrichOneWord(w, config, !!message.reform);
       return { ok: true, data: fields };
     }
 
@@ -672,20 +674,28 @@ function splitPassage(text, maxWords, maxChunks) {
 // Enrich queue (alarm-driven, resumable)
 // ============================================================
 // Fetch Gemini data for one word and PATCH it, keeping existing values.
-async function enrichOneWord(word, config) {
+async function enrichOneWord(word, config, reform = false) {
   const data = await callGemini(word.word, word.context || '', config);
-  const fields = {
-    phonetic: word.phonetic || data.phonetic,
-    pos: word.pos || data.pos,
-    translation: word.translation || data.translation,
-    meaning_en: word.meaning_en || data.meaning_en,
-    freq_rank: word.freq_rank || data.freq_rank,
-    examples: data.examples || word.examples,
-    // backfill enrichment (packed into notes by the Worker)
-    synonyms: data.synonyms || null,
-    root: data.root || null,
-    mnemonic: data.mnemonic || null
-  };
+  const fields = reform
+    // reform: keep the (correct) meaning, replace the memory aids with fresh ones
+    ? {
+        examples: data.examples || word.examples,
+        synonyms: data.synonyms || null,
+        root: data.root || null,
+        mnemonic: data.mnemonic || null
+      }
+    // normal: only backfill what's missing
+    : {
+        phonetic: word.phonetic || data.phonetic,
+        pos: word.pos || data.pos,
+        translation: word.translation || data.translation,
+        meaning_en: word.meaning_en || data.meaning_en,
+        freq_rank: word.freq_rank || data.freq_rank,
+        examples: data.examples || word.examples,
+        synonyms: data.synonyms || null,
+        root: data.root || null,
+        mnemonic: data.mnemonic || null
+      };
   await dbUpdateWord(word.id, fields, config);
   return fields;
 }

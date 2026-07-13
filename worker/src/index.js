@@ -31,7 +31,8 @@ const SORTS = {
   'word.asc': 'word COLLATE NOCASE ASC',
   'mastery.asc': 'mastery ASC',
   'freq_rank.desc': 'freq_rank DESC',
-  'due_date.asc': 'due_date ASC'
+  'due_date.asc': 'due_date ASC',
+  'lapses.desc': 'lapses DESC'
 };
 
 function json(data, status = 200) {

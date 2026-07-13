@@ -122,8 +122,10 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
 - **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution,
   plus a **memory retention** metric (`c / (r − n)` over the last 30 days — correct answers
   on mature cards ÷ mature reviews; healthy band ~85–90%; `UPDATE_REVIEW` carries `correct`,
-  `doRecordReview` tallies `c` for non-new correct answers), a 26-week review heatmap (from
-  `reviewHistory`), a 7-day due forecast, and a
+  `doRecordReview` tallies `c` for non-new correct answers), a **顽固词 (leech) board**
+  (`GET_WORDS sort=lapses.desc`, filtered to `lapses ≥ 4`; each row has an「AI 换记法」button →
+  `ENRICH_ONE {reform:true}` which overwrites mnemonic/examples/synonyms/root but keeps the
+  meaning), a 26-week review heatmap (from `reviewHistory`), a 7-day due forecast, and a
   cumulative library growth curve (client-side from `created_at`).
 - **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats`
   (day/count/newCount/streak) and the per-day `reviewHistory` map (pruned at ~400 days);

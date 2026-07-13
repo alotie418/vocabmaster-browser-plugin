@@ -1167,6 +1167,29 @@ html[data-theme-resolved="dark"] .btn-danger:hover { background: #3a1a22; }
 .retention-pct.ret-low { color: #f44336; }
 .retention-pct.ret-high { color: #FF9800; }
 .retention-note { font-size: 13px; color: var(--vm-muted); }
+/* 顽固词看板 */
+.leech-list { display: flex; flex-direction: column; gap: 8px; }
+.leech-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--vm-line);
+}
+.leech-item:last-child { border-bottom: none; }
+.leech-word { font-family: var(--vm-serif); font-weight: 600; font-size: 16px; color: var(--vm-ink); min-width: 90px; }
+.leech-lapses { font-size: 12px; color: #f44336; background: rgba(244,67,54,0.1); border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
+.leech-tr { font-size: 13px; color: var(--vm-muted); flex: 1; min-width: 80px; }
+.leech-mnemonic {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--vm-ink);
+  background: var(--vm-primary-soft);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-top: 4px;
+}
 .hm-cell {
   display: inline-block;
   width: 11px;
