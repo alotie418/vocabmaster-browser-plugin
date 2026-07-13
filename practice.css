@@ -1252,6 +1252,15 @@ html[data-theme-resolved="dark"] .btn-danger:hover { background: #3a1a22; }
   text-align: left;
   flex: 1;
 }
+#reading-history-select {
+  padding: 8px 12px;
+  border: 1px solid var(--vm-line);
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--vm-surface);
+  color: var(--vm-ink);
+  max-width: 200px;
+}
 .reading-toolbar {
   display: flex;
   align-items: center;

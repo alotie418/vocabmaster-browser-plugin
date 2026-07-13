@@ -183,6 +183,7 @@ async function translateWord() {
       currentTranslation = response.data;
       currentTranslation.context = context;
       renderTranslateResult(response.data, resultEl, !!response.saved);
+      loadTranslateHistory(); // the SW just recorded this lookup
     } else {
       resultEl.innerHTML = `<div style="color:#c62828;padding:10px;">翻译失败：${escapeHtml(response.error)}</div>`;
     }
@@ -190,6 +191,38 @@ async function translateWord() {
     resultEl.innerHTML = '<div style="color:#c62828;padding:10px;">无法连接到后台服务</div>';
   }
 }
+
+// ---- recently looked-up words ----
+async function loadTranslateHistory() {
+  const wrap = document.getElementById('translate-history');
+  const listEl = document.getElementById('history-list');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_TRANSLATE_HISTORY' });
+    const history = resp.ok ? resp.history : [];
+    if (!history.length) { listEl.innerHTML = ''; wrap.classList.add('hidden'); return; }
+    listEl.innerHTML = history.map((h, i) => `
+      <button class="history-item" data-i="${i}">
+        <span class="history-word">${escapeHtml(h.word)}</span>
+        <span class="history-tr">${escapeHtml(h.translation || '')}</span>
+      </button>`).join('');
+    // click a past word → re-run the lookup (served from cache, no quota spent)
+    listEl.querySelectorAll('.history-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.getElementById('word-input').value = history[btn.dataset.i].word;
+        document.getElementById('context-input').value = '';
+        translateWord();
+      });
+    });
+    wrap.classList.remove('hidden');
+  } catch {
+    wrap.classList.add('hidden');
+  }
+}
+
+document.getElementById('btn-clear-history').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CLEAR_TRANSLATE_HISTORY' });
+  loadTranslateHistory();
+});
 
 function renderTranslateResult(data, container, alreadySaved) {
   // freq_rank comes straight from Gemini output — coerce before inserting into HTML
@@ -758,3 +791,4 @@ function showToast(msg) {
 
 // Init
 loadSettings();
+loadTranslateHistory(); // translate tab is the default view
