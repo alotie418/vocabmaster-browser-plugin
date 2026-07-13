@@ -20,12 +20,13 @@ chrome.runtime.onInstalled.addListener(() => {
     title: '添加到 VocabMaster',
     contexts: ['selection']
   });
-  chrome.alarms.create('dueRefresh', { periodInMinutes: 60 });
+  // optional chaining: older Safari builds ship without the alarms API
+  chrome.alarms?.create('dueRefresh', { periodInMinutes: 60 });
   updateBadge();
 });
 
 chrome.runtime.onStartup?.addListener(() => updateBadge());
-chrome.alarms.onAlarm.addListener((a) => {
+chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'dueRefresh') { updateBadge(); maybeReviewReminder(); }
   if (a.name === 'enrichTick') processEnrichBatch();
 });
@@ -355,13 +356,13 @@ async function handleMessage(message) {
       await chrome.storage.local.set({
         enrichState: { total: incomplete.length, done: 0, failed: {} }
       });
-      chrome.alarms.create('enrichTick', { periodInMinutes: 1 });
+      chrome.alarms?.create('enrichTick', { periodInMinutes: 1 });
       processEnrichBatch();
       return { ok: true, queued: incomplete.length };
     }
 
     case 'ENRICH_STOP': {
-      chrome.alarms.clear('enrichTick');
+      chrome.alarms?.clear('enrichTick');
       await chrome.storage.local.remove('enrichState');
       return { ok: true };
     }
@@ -625,7 +626,7 @@ async function processEnrichBatch() {
     const pending = incomplete.filter(w => (failed[w.id] || 0) < 3);
 
     if (pending.length === 0) {
-      chrome.alarms.clear('enrichTick');
+      chrome.alarms?.clear('enrichTick');
       await chrome.storage.local.remove('enrichState');
       broadcast({
         type: 'ENRICH_PROGRESS',

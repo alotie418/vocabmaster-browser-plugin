@@ -2,11 +2,6 @@
 .claude/
 *.log
 
-# Xcode build artifacts
-safari/build/
-safari/DerivedData/
-safari/**/*.xcuserdata/
-
 # Cloudflare Worker
 worker/.dev.vars
 worker/.wrangler/
