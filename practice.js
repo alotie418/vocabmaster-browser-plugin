@@ -862,6 +862,10 @@ let pronIndex = 0;
 let pronRec = null;        // active recognition instance
 let pronDone = false;      // current item already scored (pass OR fail)
 let pronPersisted = false; // current item already sent to SRS (guards double-review)
+let pronNoResultStreak = 0; // consecutive rounds with no result (silent end or error)
+let pronStream = null;      // mic stream driving the level meter
+let pronAudioCtx = null;
+let pronMeterRAF = 0;
 
 // Review the current word once at most, then advance.
 function reviewCurrentPron() {
@@ -883,6 +887,7 @@ document.getElementById('btn-pron-no').addEventListener('click', nextPron);
 
 async function startPronounce() {
   stopPronRec(); // abort any in-flight recognition before (re)starting a round
+  pronNoResultStreak = 0;
   const scope = document.getElementById('pronounce-scope').value;
   const tag = document.getElementById('pronounce-tag').value;
   const area = document.getElementById('pronounce-area');
@@ -937,7 +942,8 @@ function renderPron() {
     recordBtn.classList.remove('hidden');
     recordBtn.disabled = false;
     recordBtn.textContent = '🎤 点击朗读';
-    selfrate.classList.add('hidden');
+    // keep the self-rate fallback visible once repeated rounds produced no result
+    selfrate.classList.toggle('hidden', pronNoResultStreak < 2);
   } else {
     // graceful degradation: no speech recognition → listen & self-rate
     recordBtn.classList.add('hidden');
@@ -960,13 +966,24 @@ function recordPron() {
   btn.disabled = true;
   btn.textContent = '🎤 聆听中…';
   let got = false;
+  let heard = false;   // onspeechstart fired — the mic delivered actual speech
+  let errored = false;
 
+  rec.onaudiostart = () => { if (pronRec === rec) btn.textContent = '🎤 录音中，请朗读…'; };
+  rec.onspeechstart = () => {
+    heard = true;
+    if (pronRec === rec) btn.textContent = '🎤 听到了…';
+  };
   rec.onresult = (e) => {
     got = true;
+    pronNoResultStreak = 0;
     const alts = [...e.results[0]].map(r => r.transcript);
     finishPron(w, bestScore(alts, w.word));
   };
   rec.onerror = (e) => {
+    if (pronRec !== rec || e.error === 'aborted') return; // intentional abort / superseded
+    errored = true;
+    notePronFailure();
     const msg = {
       'not-allowed': '麦克风被拒绝，请在浏览器允许麦克风权限',
       'service-not-allowed': '麦克风被拒绝，请在浏览器允许麦克风权限',
@@ -979,20 +996,80 @@ function recordPron() {
     btn.textContent = '🎤 重试';
   };
   rec.onend = () => {
+    stopPronMeter();
+    if (pronRec !== rec) return; // aborted by stopPronRec — a newer render owns the UI
     pronRec = null;
-    if (!got && !pronDone && btn.textContent === '🎤 聆听中…') {
-      btn.disabled = false;
-      btn.textContent = '🎤 点击朗读';
-    }
+    if (got || pronDone || errored) return;
+    // ended with no result and no error: the classic "mic delivers silence" signature
+    notePronFailure();
+    showPronMsg(heard
+      ? '识别服务没有返回结果，请检查网络后重试'
+      : '没有听到任何声音：请检查 macOS 系统设置 → 隐私与安全性 → 麦克风 是否允许 Chrome，以及输入设备是否正确');
+    btn.disabled = false;
+    btn.textContent = '🎤 重试';
   };
-  try { rec.start(); } catch { btn.disabled = false; btn.textContent = '🎤 点击朗读'; }
+  try { rec.start(); } catch {
+    btn.disabled = false;
+    btn.textContent = '🎤 点击朗读';
+    return;
+  }
+  startPronMeter();
+}
+
+// After repeated dead-end rounds (mic or service), surface the self-rate path
+// so a broken mic doesn't block practice.
+function notePronFailure() {
+  pronNoResultStreak++;
+  if (pronNoResultStreak >= 2) document.getElementById('pron-selfrate').classList.remove('hidden');
 }
 
 function stopPronRec() {
   if (pronRec) {
-    try { pronRec.abort(); } catch {}
-    pronRec = null;
+    const rec = pronRec;
+    pronRec = null; // cleared first so this rec's onend/onerror know they're stale
+    try { rec.abort(); } catch {}
   }
+  stopPronMeter();
+}
+
+// Live input-level meter while recording — makes "浏览器听不到我" visible.
+async function startPronMeter() {
+  if (!navigator.mediaDevices?.getUserMedia) return;
+  const rec = pronRec;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    return; // recognition surfaces its own permission errors
+  }
+  if (pronRec !== rec) { // recording ended while we awaited the mic
+    stream.getTracks().forEach(t => t.stop());
+    return;
+  }
+  pronStream = stream;
+  pronAudioCtx = new AudioContext();
+  const analyser = pronAudioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  pronAudioCtx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  const bar = document.getElementById('pron-meter-bar');
+  document.getElementById('pron-meter').classList.remove('hidden');
+  const tick = () => {
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) { const d = (v - 128) / 128; sum += d * d; }
+    bar.style.width = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 300)) + '%';
+    pronMeterRAF = requestAnimationFrame(tick);
+  };
+  pronMeterRAF = requestAnimationFrame(tick);
+}
+
+function stopPronMeter() {
+  if (pronMeterRAF) { cancelAnimationFrame(pronMeterRAF); pronMeterRAF = 0; }
+  if (pronStream) { pronStream.getTracks().forEach(t => t.stop()); pronStream = null; }
+  if (pronAudioCtx) { pronAudioCtx.close().catch(() => {}); pronAudioCtx = null; }
+  document.getElementById('pron-meter').classList.add('hidden');
+  document.getElementById('pron-meter-bar').style.width = '0%';
 }
 
 function finishPron(w, result) {
