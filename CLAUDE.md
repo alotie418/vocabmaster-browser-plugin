@@ -119,6 +119,12 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   degradation when `SpeechRecognition` is absent (e.g. Safari): hide 录音, show a listen &
   self-rate (读对了 / 不会) flow. The mic is aborted (`stopPronRec`) on tab switch, round
   (re)start, and advance. Only in `practice.html` (an extension page can prompt for mic).
+  While recording, a live mic level meter (`getUserMedia` + AnalyserNode, released in
+  `stopPronMeter`) shows whether the browser hears anything, and the button narrates
+  `onaudiostart`/`onspeechstart`. A recognition that ends with **no result and no error**
+  (the silent signature of a muted/OS-blocked mic) shows a targeted hint — macOS mic
+  permission if speech was never heard, network otherwise — and after 2 consecutive
+  no-result rounds (`pronNoResultStreak`) the self-rate fallback appears alongside 录音.
 - **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution,
   plus a **memory retention** metric (`c / (r − n)` over the last 30 days — correct answers
   on mature cards ÷ mature reviews; healthy band ~85–90%; `UPDATE_REVIEW` carries `correct`,

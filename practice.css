@@ -838,7 +838,22 @@ body {
   cursor: pointer;
 }
 #btn-pron-record:disabled { opacity: 0.7; cursor: default; }
-.pronounce-selfrate { display: flex; gap: 12px; justify-content: center; }
+.pron-meter {
+  width: 200px;
+  height: 6px;
+  margin: 10px auto 0;
+  border-radius: 3px;
+  background: #e5e5e5;
+  overflow: hidden;
+}
+#pron-meter-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: 3px;
+  background: #4caf50;
+  transition: width 0.08s linear;
+}
+.pronounce-selfrate { display: flex; gap: 12px; justify-content: center; margin-top: 12px; }
 .pronounce-feedback {
   padding: 14px;
   border-radius: 10px;
@@ -958,6 +973,7 @@ html[data-theme-resolved="dark"] .pronounce-phon,
 html[data-theme-resolved="dark"] .pronounce-progress,
 html[data-theme-resolved="dark"] .pron-heard,
 html[data-theme-resolved="dark"] .pron-target { color: #9aa0a6; }
+html[data-theme-resolved="dark"] .pron-meter { background: #3a3b3c; }
 html[data-theme-resolved="dark"] .pronounce-feedback.good { background: #17301b; }
 html[data-theme-resolved="dark"] .pronounce-feedback.bad { background: #3a1a22; }
 html[data-theme-resolved="dark"] .pronounce-feedback.good .pron-verdict { color: #6bbf73; }
