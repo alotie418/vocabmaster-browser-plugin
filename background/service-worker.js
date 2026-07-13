@@ -176,8 +176,8 @@ async function handleMessage(message) {
       }
       await dbUpdateWord(message.id, message.fields, config);
       // isNew: the card had never been reviewed before this grade (counts
-      // against the daily new-word quota)
-      await recordReview(!!message.isNew);
+      // against the daily new-word quota). correct: drives the retention metric.
+      await recordReview(!!message.isNew, message.correct !== false);
       updateBadge();
       return { ok: true };
     }
@@ -534,12 +534,12 @@ function yesterday(dateStr) {
 // Bump today's review count and roll the streak on the first review of a new day.
 // Serialized so concurrent reviews can't clobber each other's read-modify-write.
 let reviewLock = Promise.resolve();
-function recordReview(isNew) {
-  const run = () => doRecordReview(isNew);
+function recordReview(isNew, correct) {
+  const run = () => doRecordReview(isNew, correct);
   reviewLock = reviewLock.then(run, run);
   return reviewLock;
 }
-async function doRecordReview(isNew) {
+async function doRecordReview(isNew, correct) {
   const { dailyStats = {}, reviewHistory = {} } =
     await chrome.storage.local.get(['dailyStats', 'reviewHistory']);
   const today = localDate();
@@ -554,11 +554,13 @@ async function doRecordReview(isNew) {
   count += 1;
   if (isNew) newCount += 1;
 
-  // Per-day history for the stats heatmap (r = reviews, n = new words introduced).
-  // Kept to ~400 days so the storage entry stays small.
-  const day = reviewHistory[today] || { r: 0, n: 0 };
+  // Per-day history (r = reviews, n = new words, c = mature-card correct answers).
+  // Retention = c / (r - n): only already-learned cards count — a new word's
+  // first grade isn't "retention". Kept ~400 days so the entry stays small.
+  const day = reviewHistory[today] || { r: 0, n: 0, c: 0 };
   day.r += 1;
   if (isNew) day.n += 1;
+  else if (correct) day.c = (day.c || 0) + 1;
   reviewHistory[today] = day;
   const cutoff = localDate(new Date(Date.now() - 400 * 86400000));
   for (const k of Object.keys(reviewHistory)) {

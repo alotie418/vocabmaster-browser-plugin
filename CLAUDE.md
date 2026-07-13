@@ -52,7 +52,8 @@ directly → words+phrases / sentence translation / grammar points; each chunks 
 passage's vocab, else samples the library), `TTS`, `JUDGE_SENTENCE`,
 `GET_DAILY_STATS` (today's review count, `todayNew`, streak),
 `GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload),
-`GET_REVIEW_HISTORY` (per-day `{r, n}` map for the heatmap),
+`GET_REVIEW_HISTORY` (per-day `{r, n, c}` map — reviews / new / mature-correct — for the
+heatmap and retention metric),
 `GET_TRANSLATE_HISTORY` / `CLEAR_TRANSLATE_HISTORY` (recently looked-up words, `storage.local`
 `translateHistory`, ≤50, deduped by word — the popup 翻译 tab's 最近查询 list), `GET_VOCAB_SET`
 (light word list for on-page highlighting; filters out words <3 chars and `lib/stopwords.js`
@@ -119,7 +120,10 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   self-rate (读对了 / 不会) flow. The mic is aborted (`stopPronRec`) on tab switch, round
   (re)start, and advance. Only in `practice.html` (an extension page can prompt for mic).
 - **数据 (stats)**: today's reviews, streak, total words, due count, mastery distribution,
-  plus a 26-week review heatmap (from `reviewHistory`), a 7-day due forecast, and a
+  plus a **memory retention** metric (`c / (r − n)` over the last 30 days — correct answers
+  on mature cards ÷ mature reviews; healthy band ~85–90%; `UPDATE_REVIEW` carries `correct`,
+  `doRecordReview` tallies `c` for non-new correct answers), a 26-week review heatmap (from
+  `reviewHistory`), a 7-day due forecast, and a
   cumulative library growth curve (client-side from `created_at`).
 - **Habit loop**: `UPDATE_REVIEW` bumps `chrome.storage.local` `dailyStats`
   (day/count/newCount/streak) and the per-day `reviewHistory` map (pruned at ~400 days);
