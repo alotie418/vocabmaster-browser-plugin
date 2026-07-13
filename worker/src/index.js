@@ -24,6 +24,18 @@ const WORD_FIELDS = [
   'tags'
 ];
 
+// PATCH whitelist for grammar_points (id/user_id/created_at stay immutable)
+const GRAMMAR_FIELDS = [
+  'point', 'topic', 'explanation', 'examples', 'exercises', 'source',
+  'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed',
+  'produced', 'mastery'
+];
+
+const GRAMMAR_SORTS = {
+  'due_date.asc': 'due_date ASC',
+  'created_at.desc': 'created_at DESC'
+};
+
 // Whitelist so the sort parameter can never inject SQL
 const SORTS = {
   'created_at.desc': 'created_at DESC',
@@ -88,6 +100,27 @@ function normalizeTags(tags) {
     if (s && !seen.has(key)) { seen.add(key); out.push(s); }
   }
   return out.length ? '|' + out.join('|') + '|' : null;
+}
+
+// examples/exercises on grammar_points are JSON text; the API speaks arrays.
+function grammarRowToPoint(row) {
+  if (!row) return row;
+  const out = { ...row };
+  for (const key of ['examples', 'exercises']) {
+    if (key in out && out[key]) {
+      try { out[key] = JSON.parse(out[key]); } catch { out[key] = null; }
+    }
+  }
+  return out;
+}
+
+// Store arrays/objects as JSON text, keep NULL for empty (so "no exercises yet"
+// is distinguishable from an empty pool).
+function normalizeJsonCol(v) {
+  if (v == null) return null;
+  if (typeof v === 'string') return v || null;
+  if (Array.isArray(v) && v.length === 0) return null;
+  return JSON.stringify(v);
 }
 
 // Pack enrichment fields into the notes JSON column (null if all empty)
@@ -340,6 +373,113 @@ async function route(request, env) {
     }
     const res = await db.prepare('DELETE FROM vocab WHERE user_id = ?').bind(userId).run();
     return json({ ok: true, deleted: res.meta.changes });
+  }
+
+  // ---- Grammar-point library (grammar_points) ----
+
+  if (path === '/grammar' && method === 'GET') {
+    const userId = url.searchParams.get('user_id');
+    if (!userId) return json({ error: '缺少 user_id' }, 400);
+
+    const where = ['user_id = ?'];
+    const params = [userId];
+    const due = url.searchParams.get('due');
+    if (due) {
+      where.push('due_date <= ?');
+      params.push(due);
+    }
+
+    const whereSql = where.join(' AND ');
+    const orderBy = GRAMMAR_SORTS[url.searchParams.get('sort')] || GRAMMAR_SORTS['created_at.desc'];
+    const limit = Math.min(parseInt(url.searchParams.get('limit')) || 1000, 1000);
+    const offset = parseInt(url.searchParams.get('offset')) || 0;
+    // slim: drop the big text/JSON columns — enough for counts, maps, and lists
+    const cols = url.searchParams.get('slim') === 'true'
+      ? `id, user_id, point, topic, source, created_at, due_date, "interval",
+         ease, reps, lapses, last_reviewed, produced, mastery`
+      : '*';
+
+    const countRow = await db.prepare(`SELECT COUNT(*) AS total FROM grammar_points WHERE ${whereSql}`)
+      .bind(...params).first();
+    const { results } = await db.prepare(
+      `SELECT ${cols} FROM grammar_points WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`
+    ).bind(...params).all();
+
+    return json({ data: results.map(grammarRowToPoint), total: countRow.total });
+  }
+
+  if (path === '/grammar' && method === 'POST') {
+    const { user_id, points } = await request.json();
+    if (!user_id || !Array.isArray(points)) return json({ error: '缺少 user_id 或 points' }, 400);
+
+    const clean = points
+      .filter(p => p && typeof p.point === 'string' && p.point.trim())
+      .slice(0, 50)
+      .map(p => ({
+        point: p.point.trim().slice(0, 80),
+        topic: (p.topic || '').trim().slice(0, 32) || null,
+        explanation: p.explanation || null,
+        examples: normalizeJsonCol(p.examples),
+        exercises: normalizeJsonCol(p.exercises),
+        source: (p.source || '').slice(0, 20) || null
+      }));
+    if (clean.length === 0) return json({ error: '没有有效的语法点' }, 400);
+
+    // INSERT OR IGNORE + the unique index → case-insensitive dedup; a new point
+    // is due immediately (due_date = created_at), same convention as vocab.
+    const now = new Date().toISOString();
+    const stmt = db.prepare(
+      `INSERT OR IGNORE INTO grammar_points
+       (id, user_id, point, topic, explanation, examples, exercises, source, created_at, due_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const results = await db.batch(clean.map(p => stmt.bind(
+      crypto.randomUUID(), user_id, p.point, p.topic, p.explanation,
+      p.examples, p.exercises, p.source, now, now
+    )));
+    const saved = results.filter(r => r.meta.changes > 0).length;
+
+    // Return the affected rows (saved AND deduped) so the client immediately
+    // has ids — e.g. to attach a missed exercise right after a one-tap save.
+    const names = clean.map(p => p.point);
+    const { results: rows } = await db.prepare(
+      `SELECT * FROM grammar_points WHERE user_id = ?
+       AND point COLLATE NOCASE IN (${names.map(() => '?').join(',')})`
+    ).bind(user_id, ...names).all();
+
+    return json({ saved, skipped: clean.length - saved, data: rows.map(grammarRowToPoint) });
+  }
+
+  const grammarIdMatch = path.match(/^\/grammar\/([0-9a-fA-F-]{36})$/);
+
+  if (grammarIdMatch && method === 'PATCH') {
+    const fields = await request.json();
+    const sets = [];
+    const params = [];
+    for (const key of GRAMMAR_FIELDS) {
+      if (key in fields) {
+        // quote the identifier so reserved-ish names like "interval" are safe
+        sets.push(`"${key}" = ?`);
+        params.push(
+          key === 'examples' || key === 'exercises'
+            ? normalizeJsonCol(fields[key])
+            : fields[key]
+        );
+      }
+    }
+    if (sets.length === 0) return json({ error: '没有可更新的字段' }, 400);
+    params.push(grammarIdMatch[1]);
+    const res = await db.prepare(`UPDATE grammar_points SET ${sets.join(', ')} WHERE id = ?`)
+      .bind(...params).run();
+    if (res.meta.changes === 0) return json({ error: '未找到该语法点' }, 404);
+    return json({ ok: true });
+  }
+
+  if (grammarIdMatch && method === 'DELETE') {
+    const res = await db.prepare('DELETE FROM grammar_points WHERE id = ?')
+      .bind(grammarIdMatch[1]).run();
+    if (res.meta.changes === 0) return json({ error: '未找到该语法点' }, 404);
+    return json({ ok: true });
   }
 
   return json({ error: `未知接口: ${method} ${path}` }, 404);

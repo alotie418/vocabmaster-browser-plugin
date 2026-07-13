@@ -3,14 +3,17 @@ import { STOPWORDS } from '../lib/stopwords.js';
 import {
   callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge,
   callArticleVocab, callArticleTranslation, callArticleGrammar,
+  callGrammarPointExercises,
   aiDelayMs
 } from '../lib/gemini.js';
 import {
   dbSaveWord, dbGetWords, dbUpdateWord,
   dbUpdateMastery, dbDeleteWord, dbBatchSave, dbBulkWords,
   dbDeleteAllWords, dbGetIncompleteWords, dbCheckConnection,
-  dbWordExists
+  dbWordExists,
+  dbSaveGrammarPoints, dbGetGrammarPoints, dbUpdateGrammarPoint, dbDeleteGrammarPoint
 } from '../lib/api.js';
+import { capExercisePool, freshCount } from '../lib/grammar-pool.js';
 
 // ============================================================
 // Context Menu + lifecycle
@@ -30,6 +33,7 @@ chrome.runtime.onStartup?.addListener(() => updateBadge());
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'dueRefresh') { updateBadge(); maybeReviewReminder(); }
   if (a.name === 'enrichTick') processEnrichBatch();
+  if (a.name === 'grammarGenTick') processGrammarGenBatch();
 });
 
 // Clicking the reminder notification opens the full-page practice view
@@ -500,6 +504,69 @@ async function handleMessage(message) {
       return { ok: true, data: exercises };
     }
 
+    case 'SAVE_GRAMMAR_POINTS': {
+      // Batch-save grammar points (from 阅读 close-reading / 语法 practice).
+      // Duplicates are skipped server-side; the response carries the affected
+      // rows (saved AND deduped) so callers immediately hold their ids.
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先配置 Worker API 和用户名' };
+      }
+      const points = (message.points || []).filter(p => p && p.point);
+      if (points.length === 0) return { ok: false, error: '没有可入库的语法点' };
+      const result = await dbSaveGrammarPoints(points, config);
+      if (result.saved > 0) startGrammarGen(); // backfill exercises for the new points
+      updateBadge(); // a new point is due immediately (counted from PR2 on)
+      return { ok: true, ...result };
+    }
+
+    case 'GET_GRAMMAR_POINTS': {
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先配置 Worker API 和用户名' };
+      }
+      const result = await dbGetGrammarPoints(config, message.options || {});
+      return { ok: true, data: result.data, total: result.total };
+    }
+
+    case 'UPDATE_GRAMMAR_POINT': {
+      // Non-review edit (recording a missed exercise, clearing 错题 flags).
+      // Whitelisted so it can never rewrite SRS scheduling, and it must NOT
+      // touch dailyStats/badge — mirrors UPDATE_WORD.
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      const ALLOWED = ['explanation', 'examples', 'exercises', 'topic'];
+      const fields = {};
+      for (const k of ALLOWED) if (k in (message.fields || {})) fields[k] = message.fields[k];
+      if (Object.keys(fields).length === 0) return { ok: true };
+      await dbUpdateGrammarPoint(message.id, fields, config);
+      return { ok: true };
+    }
+
+    case 'DELETE_GRAMMAR_POINT': {
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      await dbDeleteGrammarPoint(message.id, config);
+      updateBadge();
+      return { ok: true };
+    }
+
+    case 'GENERATE_GRAMMAR_FOR_POINT': {
+      // On-demand exercises for one point (review-time fallback / 补题).
+      // Takes the full point object so no extra GET is needed first.
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
+      }
+      const point = message.point || {};
+      if (!point.point) return { ok: false, error: '缺少语法点' };
+      const fresh = await callGrammarPointExercises(point, config);
+      const merged = capExercisePool(point.exercises, fresh);
+      if (point.id && config.apiUrl && config.apiToken) {
+        try { await dbUpdateGrammarPoint(point.id, { exercises: merged }, config); } catch {}
+      }
+      return { ok: true, data: merged };
+    }
+
     case 'TTS': {
       // Youdao (real human recordings) → Google Translate TTS → (page-side
       // speechSynthesis if both fail). ok:false lets speak() fall back locally.
@@ -755,6 +822,66 @@ async function processEnrichBatch() {
     await chrome.storage.local.set({ enrichState: { ...enrichState, done, failed } });
   } finally {
     enrichBusy = false;
+  }
+}
+
+// ============================================================
+// Grammar exercise backfill queue (alarm-driven, mirrors the enrich queue)
+// ============================================================
+// A saved grammar point starts with no exercises; this queue fills each
+// point's pool in the background so reviews rarely have to generate live.
+// Work is re-derived from the API each tick, so a killed service worker
+// just resumes on the next alarm.
+function startGrammarGen() {
+  chrome.storage.local.set({ grammarGenState: { active: true } });
+  chrome.alarms?.create('grammarGenTick', { periodInMinutes: 1 });
+  processGrammarGenBatch(); // first batch immediately; the alarm continues it
+}
+
+// "Needs exercises" = fewer than 2 fresh (never served, never missed) entries.
+// Also re-checked after reviews deplete a pool (PR2).
+function grammarNeedsExercises(p) {
+  return freshCount(p.exercises) < 2;
+}
+
+let grammarGenBusy = false;
+async function processGrammarGenBatch() {
+  if (grammarGenBusy) return;
+  grammarGenBusy = true;
+  try {
+    const { grammarGenState } = await chrome.storage.local.get('grammarGenState');
+    if (!grammarGenState) return;
+    const config = await getConfig();
+    if (!isConfigured(config)) return;
+
+    let points;
+    try { ({ data: points } = await dbGetGrammarPoints(config, { limit: 1000 })); }
+    catch { return; } // network down → next tick
+    const failed = grammarGenState.failed || {};
+    const pending = points.filter(p => grammarNeedsExercises(p) && (failed[p.id] || 0) < 3);
+
+    if (pending.length === 0) {
+      chrome.alarms?.clear('grammarGenTick');
+      await chrome.storage.local.remove('grammarGenState');
+      return;
+    }
+
+    // Same pacing budget as the enrich queue: ~48s of work per 1-minute tick.
+    const batchSize = Math.max(1, Math.floor(48000 / aiDelayMs(config)));
+    for (const point of pending.slice(0, batchSize)) {
+      try {
+        const fresh = await callGrammarPointExercises(point, config);
+        await dbUpdateGrammarPoint(
+          point.id, { exercises: capExercisePool(point.exercises, fresh) }, config
+        );
+      } catch {
+        failed[point.id] = (failed[point.id] || 0) + 1;
+      }
+      await new Promise(r => setTimeout(r, aiDelayMs(config))); // provider rate limit
+    }
+    await chrome.storage.local.set({ grammarGenState: { ...grammarGenState, failed } });
+  } finally {
+    grammarGenBusy = false;
   }
 }
 

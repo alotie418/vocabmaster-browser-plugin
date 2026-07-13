@@ -57,7 +57,13 @@ heatmap and retention metric),
 `GET_TRANSLATE_HISTORY` / `CLEAR_TRANSLATE_HISTORY` (recently looked-up words, `storage.local`
 `translateHistory`, ≤50, deduped by word — the popup 翻译 tab's 最近查询 list), `GET_VOCAB_SET`
 (light word list for on-page highlighting; filters out words <3 chars and `lib/stopwords.js`
-function words).
+function words), and the grammar-point library (语法点库, `grammar_points` D1 table):
+`SAVE_GRAMMAR_POINTS` (batch; dedup server-side; returns affected rows incl. ids; kicks the
+`grammarGenTick` exercise backfill), `GET_GRAMMAR_POINTS` (options: due/sort/limit/offset/
+`slim` = drop big JSON columns), `UPDATE_GRAMMAR_POINT` (whitelisted to
+explanation/examples/exercises/topic — records 错题, never touches SRS/dailyStats),
+`DELETE_GRAMMAR_POINT`, `GENERATE_GRAMMAR_FOR_POINT` (on-demand exercises for one point;
+takes the full point object, merges into its pool via `capExercisePool`, PATCHes).
 Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
 `ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
@@ -72,6 +78,19 @@ flashcard/quiz/pronounce due modes in both popup and practice pages. The toolbar
 `chrome.storage.local` and a 1-minute `enrichTick` alarm processes ~12 incomplete words per
 tick (4s apart, Gemini rate limit), re-deriving remaining work from `/words/incomplete` each
 tick so a killed service worker resumes automatically. Words failing 3 times are skipped.
+
+**Grammar-point library (语法点库)**: grammar points captured from 阅读 close-reading (per-point
+入库 / 全部入库 buttons in `paintGrammar`), 语法 free practice (`createGrammarCapture` in
+lib/ui-shared.js — 入库 button on the point card; wrong answers auto-attach as 错题 to the saved
+point, or offer a one-tap save), stored in the `grammar_points` D1 table with the same SM-2
+columns as vocab. Each point carries an `exercises` JSON pool (≤12 entries, `lib/grammar-pool.js`
+pure helpers: `capExercisePool`/`attachMiss`/`freshCount`; missed entries double as the 错题本,
+capped at 6, kept longest). A `grammarGenTick` alarm queue (clone of the enrich queue) backfills
+each point's pool with `callGrammarPointExercises` (2 fill + 1 correct + 1 compose per call);
+"needs exercises" = <2 fresh entries. `lib/grammar-topics.js` is the preset syllabus (13 topics
+with standard sub-point names); AI prompts constrain `topic` to its slugs and push short standard
+point names so the per-user NOCASE unique index dedups repeats. The practice 语法 tab lists the
+library (slim fetch, topic chip + mastery + delete).
 
 The library list (`renderWordList` in `lib/ui-shared.js`) is paginated (50/page,
 `limit`+`offset`, 加载更多 button) and opens a detail+edit modal on row click
@@ -290,6 +309,23 @@ CREATE TABLE vocab (
 );
 CREATE UNIQUE INDEX idx_vocab_user_word ON vocab(user_id, word COLLATE NOCASE);
 CREATE INDEX idx_vocab_due ON vocab(user_id, due_date);
+
+CREATE TABLE grammar_points (        -- 语法点库, same SM-2 column set as vocab
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+  point TEXT NOT NULL,               -- 语法点名称（中文）
+  topic TEXT,                        -- syllabus slug (lib/grammar-topics.js)
+  explanation TEXT,
+  examples TEXT,                     -- JSON [{en, zh}]
+  exercises TEXT,                    -- JSON pool ≤12; wrong answers carry missed:true (错题本)
+  source TEXT,                       -- 'reading' | 'practice' | 'syllabus'
+  created_at TEXT NOT NULL,
+  due_date TEXT, "interval" INTEGER DEFAULT 0, ease REAL DEFAULT 2.5,
+  reps INTEGER DEFAULT 0, lapses INTEGER DEFAULT 0, last_reviewed TEXT,
+  produced INTEGER DEFAULT 0,        -- 1 once a compose exercise passed AI judging
+  mastery INTEGER DEFAULT 0
+);
+CREATE UNIQUE INDEX idx_grammar_user_point ON grammar_points(user_id, point COLLATE NOCASE);
+CREATE INDEX idx_grammar_due ON grammar_points(user_id, due_date);
 ```
 
 Word cards carry enrichment: Gemini returns `synonyms` / `root` (词根词缀) / `mnemonic`
@@ -303,7 +339,10 @@ violations to HTTP 409 with `code: "DUPLICATE"`. Worker routes: `GET/POST/DELETE
 (GET accepts `search/pos/freq/due/state/mastery/tag/sort/limit/offset`; `state=new|review`
 splits on `last_reviewed IS NULL`), `GET /words/exists`, `GET /words/incomplete`,
 `POST /words/batch` (INSERT OR IGNORE), `POST /words/bulk` (`{ids, action:
-delete|tag|untag|reset, tag?}`, chunked db.batch), `PATCH/DELETE /words/:id`, `GET /health`.
+delete|tag|untag|reset, tag?}`, chunked db.batch), `PATCH/DELETE /words/:id`, `GET /health`;
+grammar: `GET /grammar` (`due/sort/limit/offset/slim`), `POST /grammar` (batch INSERT OR
+IGNORE, returns affected rows incl. deduped ones so clients get ids), `PATCH/DELETE
+/grammar/:id`.
 Deploy with `npx wrangler deploy` from `worker/`; set the token with
 `npx wrangler secret put API_TOKEN`.
 
@@ -311,8 +350,9 @@ Migrations: `scripts/migrate-supabase-to-worker.mjs` (original Supabase→Worker
 plus SQL column adds `migrate-add-srs.sql` (SRS), `migrate-add-notes.sql` (enrichment `notes`),
 `migrate-add-note.sql` (personal `note`), `migrate-add-tags.sql` (`tags`),
 `migrate-add-produced.sql` (`produced` — production-gated mastery; backfills `produced=1` for
-existing `mastery≥2`). All the SQL
-migrations are already applied to production.
+existing `mastery≥2`), and `migrate-add-grammar.sql` (the `grammar_points` table). The column-add
+migrations are applied to production; apply `migrate-add-grammar.sql` (additive, safe before or
+after the Worker deploy) when shipping the grammar library.
 
 ## Safari
 

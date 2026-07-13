@@ -1,8 +1,9 @@
 import {
   escapeHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
-  createGrammarSession, renderGrammarCardHtml, bindGrammarCard
+  createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture
 } from './lib/ui-shared.js';
+import { topicName } from './lib/grammar-topics.js';
 import { computeNextReview } from './lib/srs.js';
 import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
 import { bestScore, similarity } from './lib/pronunciation.js';
@@ -25,6 +26,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'reading') refreshReadingHistoryOptions();
+    if (tab.dataset.tab === 'grammar') refreshGrammarLibrary();
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
@@ -398,6 +400,8 @@ async function updateDueCount() {
 // Grammar Practice (Full-page version — shows all exercises)
 // ============================================================
 const grammarSession = createGrammarSession(document.getElementById('grammar-stats'));
+// 入库 button + 错题 capture for the generated point (shared factory with popup)
+const grammarCapture = createGrammarCapture(msg => alert(msg));
 
 document.getElementById('btn-generate-grammar').addEventListener('click', generateGrammar);
 document.getElementById('btn-regenerate').addEventListener('click', generateGrammar);
@@ -429,13 +433,14 @@ async function generateGrammar() {
     const data = response.data;
     const exercises = data.exercises || [];
 
-    // Show grammar point
+    // Show grammar point (with an 入库 button so it can join the library)
     if (data.grammar_point) {
       const pointEl = document.getElementById('grammar-point');
       pointEl.innerHTML = `
         <div class="grammar-point-title">${escapeHtml(data.grammar_point)}</div>
         <div class="grammar-point-desc">${escapeHtml(data.grammar_explanation || '')}</div>
       `;
+      grammarCapture.arm(data, pointEl);
       pointEl.classList.remove('hidden');
     }
 
@@ -444,9 +449,11 @@ async function generateGrammar() {
       return;
     }
 
-    // Render all exercises at once
+    // Render all exercises at once; wrong answers become 错题 on the saved point
     area.innerHTML = exercises.map((ex, i) => renderGrammarCardHtml(ex, i, { numbered: true })).join('');
-    exercises.forEach((ex, i) => bindGrammarCard(area, ex, i, grammarSession, msg => alert(msg)));
+    exercises.forEach((ex, i) => bindGrammarCard(area, ex, i, grammarSession, msg => alert(msg), {
+      onResult: (isCorrect, { explainEl }) => { if (!isCorrect) grammarCapture.onMiss(ex, explainEl); }
+    }));
 
     regenBtn.classList.remove('hidden');
   } catch (e) {
@@ -456,6 +463,40 @@ async function generateGrammar() {
     btn.textContent = '生成练习';
   }
 }
+
+// ---- 语法点库 (saved grammar points, slim list) ----
+async function refreshGrammarLibrary() {
+  const block = document.getElementById('grammar-library-block');
+  const list = document.getElementById('grammar-library-list');
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'GET_GRAMMAR_POINTS',
+      options: { sort: 'created_at.desc', limit: 1000, slim: true }
+    });
+    if (!resp.ok || resp.data.length === 0) { block.classList.add('hidden'); return; }
+    const masteryLabels = ['不会', '模糊', '已掌握'];
+    document.getElementById('grammar-library-count').textContent = `（${resp.total}）`;
+    list.innerHTML = resp.data.map(p => `
+      <div class="grammar-lib-row" data-id="${escapeHtml(p.id)}">
+        <span class="grammar-lib-point">${escapeHtml(p.point)}</span>
+        <span class="grammar-lib-topic">${escapeHtml(topicName(p.topic))}</span>
+        <span class="grammar-lib-mastery m${p.mastery || 0}">${masteryLabels[p.mastery || 0]}</span>
+        <button class="grammar-lib-del" title="删除">×</button>
+      </div>`).join('');
+    block.classList.remove('hidden');
+  } catch {
+    block.classList.add('hidden');
+  }
+}
+
+document.getElementById('grammar-library-list').addEventListener('click', async (e) => {
+  if (!e.target.classList.contains('grammar-lib-del')) return;
+  const row = e.target.closest('.grammar-lib-row');
+  if (!row || !confirm('删除这个语法点？（复习进度与错题一并删除）')) return;
+  const resp = await chrome.runtime.sendMessage({ type: 'DELETE_GRAMMAR_POINT', id: row.dataset.id });
+  if (resp.ok) row.remove();
+  else alert('删除失败：' + resp.error);
+});
 
 // ============================================================
 // Quiz (active recall)
@@ -1289,13 +1330,55 @@ function paintGrammar(points) {
   const el = document.getElementById('reading-grammar');
   readingGrammar = points;
   if (points.length === 0) { el.innerHTML = '<div class="reading-empty">未能提取语法点</div>'; return; }
-  el.innerHTML = points.map(p => `
+  // 入库 buttons work for live analysis AND history replay (data is all local)
+  el.innerHTML =
+    (points.length > 1
+      ? '<div class="rgp-actions"><button class="btn-secondary btn-sm" data-save-grammar="all">📥 全部入库</button></div>'
+      : '') +
+    points.map((p, i) => `
     <div class="reading-grammar-point">
-      <div class="rgp-title">${escapeHtml(p.point || '')}</div>
+      <div class="rgp-title"><span>${escapeHtml(p.point || '')}</span>
+        <button class="btn-secondary btn-sm rgp-save" data-save-grammar="${i}">📥 入库</button></div>
       <div class="rgp-desc">${escapeHtml(p.explanation || '')}</div>
       ${p.example ? `<div class="rgp-example">${escapeHtml(p.example)}</div>` : ''}
     </div>`).join('');
 }
+
+// Delegated: one listener survives every repaint of the grammar block
+document.getElementById('reading-grammar').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-save-grammar]');
+  if (!btn || btn.disabled) return;
+  const which = btn.dataset.saveGrammar;
+  const targets = which === 'all' ? readingGrammar.map((_, i) => i) : [parseInt(which)];
+  const points = targets.map(i => readingGrammar[i])
+    .filter(p => p && p.point)
+    .map(p => ({
+      point: p.point,
+      topic: p.topic || 'other',
+      explanation: p.explanation || '',
+      examples: p.example ? [{ en: p.example }] : [],
+      source: 'reading'
+    }));
+  if (points.length === 0) return;
+
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = '保存中…';
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'SAVE_GRAMMAR_POINTS', points });
+    if (!resp.ok) throw new Error(resp.error);
+    const flip = (b) => { b.disabled = true; b.textContent = '已在库 ✓'; };
+    if (which === 'all') {
+      document.querySelectorAll('#reading-grammar [data-save-grammar]').forEach(flip);
+    } else {
+      flip(btn);
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = orig;
+    alert('入库失败：' + err.message);
+  }
+});
 
 async function renderVocabBlock(text, known) {
   const body = document.getElementById('reading-vocab-body');
