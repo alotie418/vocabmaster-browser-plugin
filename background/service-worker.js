@@ -3,7 +3,7 @@ import { STOPWORDS } from '../lib/stopwords.js';
 import {
   callGemini, callGeminiSentence, callGeminiGrammar, callGeminiJudge,
   callArticleVocab, callArticleTranslation, callArticleGrammar,
-  callGrammarPointExercises,
+  callGrammarPointExercises, callGrammarLesson,
   aiDelayMs
 } from '../lib/gemini.js';
 import {
@@ -565,6 +565,18 @@ async function handleMessage(message) {
       await dbDeleteGrammarPoint(message.id, config);
       updateBadge();
       return { ok: true };
+    }
+
+    case 'GENERATE_GRAMMAR_LESSON': {
+      // Full lesson for a syllabus point (专题地图「学习」) — the client
+      // previews it, then saves via SAVE_GRAMMAR_POINTS.
+      if (!hasAIConfig(config)) {
+        return { ok: false, error: '请先配置 AI 模型' };
+      }
+      if (!message.point) return { ok: false, error: '缺少语法点名称' };
+      const lesson = await callGrammarLesson(message.point, message.topic, config);
+      if (!lesson || !lesson.point) return { ok: false, error: '生成失败，请重试' };
+      return { ok: true, data: lesson };
     }
 
     case 'GENERATE_GRAMMAR_FOR_POINT': {

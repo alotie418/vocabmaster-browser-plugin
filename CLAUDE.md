@@ -67,7 +67,8 @@ takes the full point object, merges into its pool via `capExercisePool`, PATCHes
 `UPDATE_GRAMMAR_REVIEW` (grammar SRS write-back: SM-2 fields + mutated exercises array in one
 PATCH; bumps `dailyStats.count`/`grammarCount` — never `newCount`/`reviewHistory`, whose
 new-word-quota and retention semantics are strictly vocab; re-kicks `grammarGenTick` when the
-pool runs low).
+pool runs low), `GENERATE_GRAMMAR_LESSON` (full lesson — explanation + bilingual examples +
+starter exercises — for an uncollected syllabus point; client previews then saves).
 Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
 `ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
@@ -110,6 +111,18 @@ already ~90% similar). Grammar due counts ride `GET_DUE_COUNTS` (`grammarDue`, b
 tile + quick-start, flashcard/popup 待复习 labels) with a `.catch(()=>({total:0}))` so an old
 Worker degrades to vocab-only counts; the 数据 tab shows a grammar summary line
 (`grammarStatLine`).
+
+The practice 语法 tab is driven by one full fetch (`refreshGrammarHub` → `grammarRows` →
+paint review-bar / topic-map / library / mistakes). **专题地图**: per-topic tiles (收录 x/subs ·
+掌握 m + mini mastery bar) aggregated client-side; tile → syllabus subs marked
+collected/uncollected (loose containment match `pointMatchesSub`), 学习 on an uncollected sub
+→ `GENERATE_GRAMMAR_LESSON` preview → save with `source:'syllabus'` (due now, enters the
+queue). **错题重刷**: all `missed` entries rendered as review-mode cards; a correct answer
+clears the flag via `UPDATE_GRAMMAR_POINT` — deliberately NOT a review (no SRS/dailyStats
+effects; the due queue is the scheduled channel). **每日造句挑战** (今日 tab): once per day
+(`storage.local.composeChallengeDay`), targets a due `produced=0` point (else any `mastery<2`),
+serves its compose exercise; a pass grades `good` with `produced:true` via
+`UPDATE_GRAMMAR_REVIEW`; failed tries can retry without penalty.
 
 The library list (`renderWordList` in `lib/ui-shared.js`) is paginated (50/page,
 `limit`+`offset`, 加载更多 button) and opens a detail+edit modal on row click

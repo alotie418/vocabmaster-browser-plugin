@@ -4,7 +4,8 @@ import {
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture,
   fetchDueGrammarSession
 } from './lib/ui-shared.js';
-import { topicName } from './lib/grammar-topics.js';
+import { GRAMMAR_TOPICS, topicName } from './lib/grammar-topics.js';
+import { capExercisePool } from './lib/grammar-pool.js';
 import { computeNextReview } from './lib/srs.js';
 import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
 import { bestScore, similarity } from './lib/pronunciation.js';
@@ -27,7 +28,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'reading') refreshReadingHistoryOptions();
-    if (tab.dataset.tab === 'grammar') { refreshGrammarReviewBar(); refreshGrammarLibrary(); }
+    if (tab.dataset.tab === 'grammar') refreshGrammarHub();
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
@@ -120,7 +121,8 @@ async function renderToday() {
         <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
         <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
       </div>
-      <div class="today-week"><span class="today-week-label">近 7 天</span>${days.join('')}</div>`;
+      <div class="today-week"><span class="today-week-label">近 7 天</span>${days.join('')}</div>
+      <div id="compose-challenge"></div>`;
 
     document.getElementById('btn-today-review').addEventListener('click', () => {
       document.querySelector('.tab[data-tab="flashcard"]').click();
@@ -137,9 +139,83 @@ async function renderToday() {
     document.getElementById('btn-today-pron').addEventListener('click', () => {
       document.querySelector('.tab[data-tab="pronounce"]').click();
     });
+    renderComposeChallenge();
   } catch (e) {
     el.innerHTML = `<div class="empty-state">${escapeHtml(e.message)}</div>`;
   }
+}
+
+// ---- 每日造句挑战: one compose exercise a day, the production channel that
+// unlocks 已掌握 (pass → grade 'good' with produced=true; a failed try can be
+// retried without penalty — the challenge is a bonus, not a scheduled review)
+async function renderComposeChallenge() {
+  const el = document.getElementById('compose-challenge');
+  if (!el) return;
+  try {
+    const { composeChallengeDay } = await chrome.storage.local.get('composeChallengeDay');
+    if (composeChallengeDay === localDateStr()) {
+      el.innerHTML = '<div class="compose-challenge done">✍️ 今日造句挑战已完成 ✓</div>';
+      return;
+    }
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_GRAMMAR_POINTS', options: { limit: 1000 } });
+    if (!resp.ok || resp.data.length === 0) { el.innerHTML = ''; return; }
+    const now = new Date().toISOString();
+    // prefer a due point still lacking production, else anything not yet mastered
+    const target = resp.data.find(p => !p.produced && p.due_date && p.due_date <= now)
+      || resp.data.find(p => (p.mastery || 0) < 2);
+    if (!target) { el.innerHTML = ''; return; }
+    el.innerHTML = `
+      <div class="compose-challenge">
+        <div class="compose-challenge-head">✍️ 今日造句挑战：<strong>${escapeHtml(target.point)}</strong></div>
+        <button id="btn-compose-challenge" class="btn-secondary btn-sm">开始挑战</button>
+        <div id="compose-challenge-mount"></div>
+      </div>`;
+    document.getElementById('btn-compose-challenge')
+      .addEventListener('click', () => startComposeChallenge(target));
+  } catch {
+    el.innerHTML = '';
+  }
+}
+
+async function startComposeChallenge(p) {
+  const btn = document.getElementById('btn-compose-challenge');
+  const mount = document.getElementById('compose-challenge-mount');
+  btn.disabled = true;
+  const pool = () => (Array.isArray(p.exercises) ? p.exercises : []);
+  let ex = pool().find(e => e && e.type === 'compose' && !e.used)
+    || pool().find(e => e && e.type === 'compose');
+  if (!ex) {
+    mount.innerHTML = '<div class="loading">AI 出题中</div>';
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'GENERATE_GRAMMAR_FOR_POINT', point: p });
+      if (resp.ok) { p.exercises = resp.data; ex = pool().find(e => e && e.type === 'compose'); }
+    } catch {}
+    if (!ex) {
+      mount.innerHTML = '<div class="empty-state">出题失败，请稍后再试</div>';
+      btn.disabled = false;
+      return;
+    }
+  }
+  btn.classList.add('hidden');
+  mount.innerHTML = renderGrammarCardHtml(ex, 0, { mode: 'review' });
+  let challengeDone = false;
+  bindGrammarCard(mount, ex, 0, grNullSession, msg => alert(msg), {
+    onResult: async (isCorrect, { type }) => {
+      if (challengeDone || !isCorrect || type !== 'compose') return; // pass-only
+      challengeDone = true;
+      ex.used = (ex.used || 0) + 1;
+      ex.missed = false;
+      const fields = computeNextReview('good', p, undefined, { produced: true });
+      Object.assign(p, fields);
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_GRAMMAR_REVIEW', id: p.id,
+        fields: { ...fields, exercises: p.exercises }, correct: true
+      }).catch(() => {});
+      await chrome.storage.local.set({ composeChallengeDay: localDateStr() });
+      const head = document.querySelector('.compose-challenge-head');
+      if (head) head.innerHTML = '✍️ 今日造句挑战已完成 ✓';
+    }
+  });
 }
 
 // ============================================================
@@ -473,29 +549,50 @@ async function generateGrammar() {
   }
 }
 
-// ---- 语法点库 (saved grammar points, slim list) ----
-async function refreshGrammarLibrary() {
+// ---- 语法 hub：一次全量拉取，驱动 复习条 / 专题地图 / 点库 / 错题重刷 ----
+const GRAMMAR_MASTERY_LABELS = ['不会', '模糊', '已掌握'];
+let grammarRows = []; // full rows (incl. exercises) from the last hub refresh
+
+async function refreshGrammarHub() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_GRAMMAR_POINTS', options: { limit: 1000 } });
+    grammarRows = resp.ok ? resp.data : [];
+  } catch {
+    grammarRows = [];
+  }
+  paintGrammarReviewBar();
+  paintGrammarTopicMap();
+  paintGrammarLibrary();
+  paintGrammarMistakes();
+}
+
+function paintGrammarReviewBar() {
+  const bar = document.getElementById('grammar-review-bar');
+  const now = new Date().toISOString();
+  const due = grammarRows.filter(p => p.due_date && p.due_date <= now).length;
+  if (due === 0) { bar.classList.add('hidden'); return; }
+  document.getElementById('grammar-review-count').textContent = `今日待复习语法点：${due}`;
+  document.getElementById('btn-start-grammar-review').classList.remove('hidden');
+  bar.classList.remove('hidden');
+}
+
+function paintGrammarLibrary() {
   const block = document.getElementById('grammar-library-block');
   const list = document.getElementById('grammar-library-list');
-  try {
-    const resp = await chrome.runtime.sendMessage({
-      type: 'GET_GRAMMAR_POINTS',
-      options: { sort: 'created_at.desc', limit: 1000, slim: true }
-    });
-    if (!resp.ok || resp.data.length === 0) { block.classList.add('hidden'); return; }
-    const masteryLabels = ['不会', '模糊', '已掌握'];
-    document.getElementById('grammar-library-count').textContent = `（${resp.total}）`;
-    list.innerHTML = resp.data.map(p => `
+  if (grammarRows.length === 0) { block.classList.add('hidden'); return; }
+  document.getElementById('grammar-library-count').textContent = `（${grammarRows.length}）`;
+  list.innerHTML = grammarRows.map(p => {
+    const missed = (Array.isArray(p.exercises) ? p.exercises : []).filter(e => e && e.missed).length;
+    return `
       <div class="grammar-lib-row" data-id="${escapeHtml(p.id)}">
         <span class="grammar-lib-point">${escapeHtml(p.point)}</span>
+        ${missed ? `<span class="grammar-lib-missed">错题 ${missed}</span>` : ''}
         <span class="grammar-lib-topic">${escapeHtml(topicName(p.topic))}</span>
-        <span class="grammar-lib-mastery m${p.mastery || 0}">${masteryLabels[p.mastery || 0]}</span>
+        <span class="grammar-lib-mastery m${p.mastery || 0}">${GRAMMAR_MASTERY_LABELS[p.mastery || 0]}</span>
         <button class="grammar-lib-del" title="删除">×</button>
-      </div>`).join('');
-    block.classList.remove('hidden');
-  } catch {
-    block.classList.add('hidden');
-  }
+      </div>`;
+  }).join('');
+  block.classList.remove('hidden');
 }
 
 document.getElementById('grammar-library-list').addEventListener('click', async (e) => {
@@ -503,9 +600,171 @@ document.getElementById('grammar-library-list').addEventListener('click', async 
   const row = e.target.closest('.grammar-lib-row');
   if (!row || !confirm('删除这个语法点？（复习进度与错题一并删除）')) return;
   const resp = await chrome.runtime.sendMessage({ type: 'DELETE_GRAMMAR_POINT', id: row.dataset.id });
-  if (resp.ok) row.remove();
-  else alert('删除失败：' + resp.error);
+  if (!resp.ok) { alert('删除失败：' + resp.error); return; }
+  grammarRows = grammarRows.filter(p => p.id !== row.dataset.id);
+  row.remove();
+  paintGrammarReviewBar();
+  paintGrammarTopicMap();
+  paintGrammarMistakes();
 });
+
+// ---- 专题地图 (per-topic coverage + mastery, learn uncollected syllabus points) ----
+function grammarTopicOf(p) {
+  return GRAMMAR_TOPICS.some(t => t.slug === p.topic) ? p.topic : 'other';
+}
+// A syllabus sub-point counts as collected when a library point names it
+// (loose containment match — AI names and syllabus names rarely match exactly)
+function pointMatchesSub(p, sub) {
+  return p.point === sub || p.point.includes(sub) || sub.includes(p.point);
+}
+
+function paintGrammarTopicMap() {
+  const el = document.getElementById('grammar-topic-map');
+  const byTopic = {};
+  for (const p of grammarRows) (byTopic[grammarTopicOf(p)] = byTopic[grammarTopicOf(p)] || []).push(p);
+  el.innerHTML = '<div class="gtm-grid">' + GRAMMAR_TOPICS.map(t => {
+    const pts = byTopic[t.slug] || [];
+    if (t.slug === 'other' && pts.length === 0) return '';
+    const m2 = pts.filter(p => (p.mastery || 0) >= 2).length;
+    const m1 = pts.filter(p => (p.mastery || 0) === 1).length;
+    const denom = Math.max(t.subs.length, pts.length, 1);
+    return `
+      <button class="gtm-tile" data-topic="${t.slug}">
+        <div class="gtm-name">${t.name}</div>
+        <div class="gtm-count">收录 ${pts.length}${t.subs.length ? `/${t.subs.length}` : ''} · 掌握 ${m2}</div>
+        <div class="gtm-bar">
+          <i class="gtm-seg seg-2" style="width:${Math.round(m2 / denom * 100)}%"></i>
+          <i class="gtm-seg seg-1" style="width:${Math.round(m1 / denom * 100)}%"></i>
+        </div>
+      </button>`;
+  }).join('') + '</div><div id="gtm-detail" class="gtm-detail hidden"></div>';
+  el.classList.remove('hidden');
+}
+
+function renderTopicDetail(slug) {
+  const t = GRAMMAR_TOPICS.find(x => x.slug === slug);
+  const detail = document.getElementById('gtm-detail');
+  if (!t || !detail) return;
+  const pts = grammarRows.filter(p => grammarTopicOf(p) === slug);
+  const subsHtml = t.subs.map(sub => {
+    const hit = pts.find(p => pointMatchesSub(p, sub));
+    return `<div class="gtm-sub">
+      <span class="gtm-sub-name">${escapeHtml(sub)}</span>
+      ${hit
+        ? `<span class="grammar-lib-mastery m${hit.mastery || 0}">${GRAMMAR_MASTERY_LABELS[hit.mastery || 0]}</span>`
+        : `<button class="btn-secondary btn-sm" data-learn-sub="${escapeHtml(sub)}" data-learn-topic="${slug}">学习</button>`}
+    </div>`;
+  }).join('');
+  const extra = pts.filter(p => !t.subs.some(sub => pointMatchesSub(p, sub)));
+  detail.innerHTML = `
+    <div class="gtm-detail-head"><strong>${t.name}</strong><button class="gtm-close btn-secondary btn-sm">收起</button></div>
+    ${subsHtml || '<div class="reading-empty">该专题暂无预置子点</div>'}
+    ${extra.length ? '<div class="gtm-extra-title">已收录的其他相关点</div>' + extra.map(p =>
+      `<div class="gtm-sub"><span class="gtm-sub-name">${escapeHtml(p.point)}</span>
+        <span class="grammar-lib-mastery m${p.mastery || 0}">${GRAMMAR_MASTERY_LABELS[p.mastery || 0]}</span></div>`).join('') : ''}
+    <div id="gtm-lesson"></div>`;
+  detail.classList.remove('hidden');
+}
+
+document.getElementById('grammar-topic-map').addEventListener('click', (e) => {
+  const tile = e.target.closest('.gtm-tile');
+  if (tile) { renderTopicDetail(tile.dataset.topic); return; }
+  if (e.target.closest('.gtm-close')) {
+    document.getElementById('gtm-detail').classList.add('hidden');
+    return;
+  }
+  const learn = e.target.closest('[data-learn-sub]');
+  if (learn && !learn.disabled) learnSyllabusPoint(learn);
+});
+
+// 学习 an uncollected syllabus point: one AI call returns a full lesson
+// (explanation + examples + starter exercises) → preview → save (due now).
+async function learnSyllabusPoint(btn) {
+  const sub = btn.dataset.learnSub;
+  const topic = btn.dataset.learnTopic;
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  const lessonEl = document.getElementById('gtm-lesson');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GENERATE_GRAMMAR_LESSON', point: sub, topic });
+    if (!resp.ok) throw new Error(resp.error);
+    const lesson = resp.data;
+    lessonEl.innerHTML = `
+      <div class="grammar-point-card">
+        <div class="grammar-point-title">${escapeHtml(lesson.point || sub)}</div>
+        <div class="grammar-point-desc">${escapeHtml(lesson.explanation || '')}</div>
+        ${(Array.isArray(lesson.examples) ? lesson.examples : []).map(ex => `
+          <div class="gtm-example"><div>${escapeHtml(ex.en || '')}</div><div class="gtm-example-zh">${escapeHtml(ex.zh || '')}</div></div>`).join('')}
+        <button id="btn-save-lesson" class="btn-primary btn-sm">保存并加入复习</button>
+      </div>`;
+    lessonEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('btn-save-lesson').addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = '保存中…';
+      try {
+        const saveResp = await chrome.runtime.sendMessage({
+          type: 'SAVE_GRAMMAR_POINTS',
+          points: [{
+            point: lesson.point || sub,
+            topic: lesson.topic || topic,
+            explanation: lesson.explanation || '',
+            examples: Array.isArray(lesson.examples) ? lesson.examples : [],
+            exercises: capExercisePool(null, lesson.exercises || []),
+            source: 'syllabus'
+          }]
+        });
+        if (!saveResp.ok) throw new Error(saveResp.error);
+        await refreshGrammarHub();
+        renderTopicDetail(topic); // re-open: the sub now shows as collected
+      } catch (err) {
+        e.target.disabled = false;
+        e.target.textContent = '保存并加入复习';
+        alert('保存失败：' + err.message);
+      }
+    });
+  } catch (e2) {
+    btn.disabled = false;
+    btn.textContent = '学习';
+    alert('生成失败：' + e2.message);
+  } finally {
+    if (btn.textContent === '生成中…') btn.textContent = '学习';
+  }
+}
+
+// ---- 错题重刷 (redo missed exercises; deliberately NOT a review) ----
+function paintGrammarMistakes() {
+  const block = document.getElementById('grammar-mistakes-block');
+  const list = document.getElementById('grammar-mistakes-list');
+  const items = [];
+  for (const p of grammarRows) {
+    for (const ex of (Array.isArray(p.exercises) ? p.exercises : [])) {
+      if (ex && ex.missed) items.push({ p, ex });
+    }
+  }
+  if (items.length === 0) { block.classList.add('hidden'); return; }
+  const countEl = document.getElementById('grammar-mistakes-count');
+  countEl.textContent = `（${items.length}）`;
+  list.innerHTML = items.map(({ p, ex }, i) => `
+    <div class="gtm-mistake">
+      <div class="gtm-mistake-point">${escapeHtml(p.point)}</div>
+      ${renderGrammarCardHtml(ex, i, { mode: 'review' })}
+    </div>`).join('');
+  let cleared = 0;
+  items.forEach(({ p, ex }, i) => bindGrammarCard(list, ex, i, grNullSession, msg => alert(msg), {
+    onResult: (isCorrect) => {
+      if (!isCorrect) return; // still a 错题
+      // clearing a miss is bookkeeping, not a review — no SRS/dailyStats effects
+      ex.missed = false;
+      ex.used = (ex.used || 0) + 1;
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_GRAMMAR_POINT', id: p.id, fields: { exercises: p.exercises }
+      }).catch(() => {});
+      cleared++;
+      countEl.textContent = `（剩余 ${items.length - cleared}）`;
+    }
+  }));
+  block.classList.remove('hidden');
+}
 
 // ============================================================
 // 语法复习 (SRS review of saved grammar points)
@@ -527,29 +786,12 @@ document.getElementById('btn-gr-explain').addEventListener('click', () => {
   document.getElementById('btn-gr-explain').classList.add('hidden');
 });
 
-// Count line + start button above the free-practice controls
-async function refreshGrammarReviewBar() {
-  const bar = document.getElementById('grammar-review-bar');
-  try {
-    const resp = await chrome.runtime.sendMessage({
-      type: 'GET_GRAMMAR_POINTS',
-      options: { due: new Date().toISOString(), limit: 1, slim: true }
-    });
-    if (!resp.ok || resp.total === 0) { bar.classList.add('hidden'); return; }
-    document.getElementById('grammar-review-count').textContent = `今日待复习语法点：${resp.total}`;
-    document.getElementById('btn-start-grammar-review').classList.remove('hidden');
-    bar.classList.remove('hidden');
-  } catch {
-    bar.classList.add('hidden');
-  }
-}
-
 async function startGrammarReview() {
   const area = document.getElementById('grammar-review-area');
   try {
     const { points } = await fetchDueGrammarSession();
     if (points.length === 0) {
-      refreshGrammarReviewBar();
+      refreshGrammarHub();
       return;
     }
     grQueue = points;
@@ -649,20 +891,23 @@ function finishGrammarReview(p, ex, isCorrect, type) {
   document.getElementById('gr-next-row').classList.remove('hidden');
 }
 
-function nextGrammarReview() {
+async function nextGrammarReview() {
   if (grIndex < grQueue.length - 1) {
     grIndex++;
     renderGrammarReview();
   } else {
     document.getElementById('grammar-review-area').classList.add('hidden');
-    const bar = document.getElementById('grammar-review-bar');
-    document.getElementById('grammar-review-count').textContent =
-      `本轮语法复习完成 🎉（共 ${grReviewedCount} 个）`;
-    document.getElementById('btn-start-grammar-review').classList.add('hidden');
-    bar.classList.remove('hidden');
     celebrate();
-    refreshGrammarLibrary();
     updateDueCount();
+    await refreshGrammarHub();
+    // nothing left due → repurpose the bar as the completion banner
+    const bar = document.getElementById('grammar-review-bar');
+    if (bar.classList.contains('hidden')) {
+      document.getElementById('grammar-review-count').textContent =
+        `本轮语法复习完成 🎉（共 ${grReviewedCount} 个）`;
+      document.getElementById('btn-start-grammar-review').classList.add('hidden');
+      bar.classList.remove('hidden');
+    }
   }
 }
 

@@ -282,6 +282,7 @@
           <button id="btn-gr-next" class="btn-primary btn-sm">下一个 →</button>
         </div>
       </div>
+      <div id="grammar-topic-map" class="grammar-topic-map hidden"></div>
       <div class="grammar-controls">
         <select id="grammar-type">
           <option value="mixed">综合练习</option>
@@ -298,6 +299,11 @@
       <div id="grammar-library-block" class="grammar-library hidden">
         <div class="grammar-library-title">📚 语法点库 <span id="grammar-library-count"></span></div>
         <div id="grammar-library-list"></div>
+      </div>
+      <div id="grammar-mistakes-block" class="grammar-library hidden">
+        <div class="grammar-library-title">🔁 语法错题重刷 <span id="grammar-mistakes-count"></span></div>
+        <div class="grammar-mistakes-hint">答对即从错题本移除；重刷不计入复习进度，到期队列才是计划通道。</div>
+        <div id="grammar-mistakes-list"></div>
       </div>
     </section>
   </main>
