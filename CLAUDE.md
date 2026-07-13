@@ -50,8 +50,11 @@ directly → words+phrases / sentence translation / grammar points; each chunks 
 passage's vocab, else samples the library), `TTS`, `JUDGE_SENTENCE`,
 `GET_DAILY_STATS` (today's review count, `todayNew`, streak),
 `GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload),
-`GET_REVIEW_HISTORY` (per-day `{r, n}` map for the heatmap), `GET_VOCAB_SET` (light word list
-for on-page highlighting; filters out words <3 chars and `lib/stopwords.js` function words).
+`GET_REVIEW_HISTORY` (per-day `{r, n}` map for the heatmap),
+`GET_TRANSLATE_HISTORY` / `CLEAR_TRANSLATE_HISTORY` (recently looked-up words, `storage.local`
+`translateHistory`, ≤50, deduped by word — the popup 翻译 tab's 最近查询 list), `GET_VOCAB_SET`
+(light word list for on-page highlighting; filters out words <3 chars and `lib/stopwords.js`
+function words).
 Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
 `ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
@@ -90,7 +93,13 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   `ANALYZE_ARTICLE_GRAMMAR` — `[{point,explanation,example}]`. A「用本文出练习」button reuses
   `GENERATE_GRAMMAR {words}` + the grammar-card renderer to quiz on the article's vocab.
   `lib/gemini.js` provides `callArticleVocab`/`callArticleTranslation`/`callArticleGrammar`
-  (all take the full config, route via `requestAI`). PDF upload is not yet implemented.
+  (all take the full config, route via `requestAI`). The three passes run **concurrently**
+  (`Promise.all`) and each block renders independently. `splitPassage` chunks long text on
+  sentence boundaries; grammar analysis runs up to 3 chunks and dedupes points by name.
+  Each finished session is snapshotted to `storage.local` `readingHistory` (≤10, newest first)
+  and replayable view-only from the 历史精读 dropdown (`paintVocab`/`paintTranslation`/
+  `paintGrammar` are pure painters shared by live analysis and replay). PDF upload is not yet
+  implemented.
 - **测验 (quiz)**: active recall — 看中文选英文 / 看英文选中文 / 听音拼写 / 例句填空 (cloze,
   needs examples; `buildClozeQuestion`/`clozeSentence`) / 听写整句 (dictation, graded by
   `similarity` from lib/pronunciation.js at ≥0.85). Pure question generation in `lib/quiz.js`;

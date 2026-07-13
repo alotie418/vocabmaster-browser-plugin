@@ -132,6 +132,7 @@ async function handleMessage(message) {
       if (config.apiUrl && config.apiToken && config.userName) {
         try { saved = await dbWordExists(data.word || message.word, config); } catch {}
       }
+      recordTranslateHistory(data); // keep a "recently looked up" list
       return { ok: true, data, saved };
     }
 
@@ -218,6 +219,16 @@ async function handleMessage(message) {
     case 'GET_REVIEW_HISTORY': {
       const { reviewHistory = {} } = await chrome.storage.local.get('reviewHistory');
       return { ok: true, history: reviewHistory };
+    }
+
+    case 'GET_TRANSLATE_HISTORY': {
+      const { translateHistory = [] } = await chrome.storage.local.get('translateHistory');
+      return { ok: true, history: translateHistory };
+    }
+
+    case 'CLEAR_TRANSLATE_HISTORY': {
+      await chrome.storage.local.remove('translateHistory');
+      return { ok: true };
     }
 
     case 'GET_VOCAB_SET': {
@@ -441,14 +452,27 @@ async function handleMessage(message) {
     }
 
     case 'ANALYZE_ARTICLE_GRAMMAR': {
-      // 精读 tab: key grammar points used in the passage
+      // 精读 tab: key grammar points used across the passage. Chunk long
+      // articles so the back half isn't ignored; dedupe points by name.
       if (!hasAIConfig(config)) {
         return { ok: false, error: '请先配置 AI 模型' };
       }
-      // grammar points come from one pass over a bounded slice (~500 words)
-      const passage = splitPassage(message.passage || '', 500, 1)[0] || '';
-      const points = await callArticleGrammar(passage, config);
-      return { ok: true, data: points };
+      const chunks = splitPassage(message.passage || '', 400, 3); // ≤3 passes
+      const points = [];
+      const seen = new Set();
+      for (let i = 0; i < chunks.length; i++) {
+        if (i > 0) await new Promise(r => setTimeout(r, aiDelayMs(config)));
+        try {
+          const ps = await callArticleGrammar(chunks[i], config);
+          for (const p of ps) {
+            const key = (p.point || '').trim();
+            if (key && !seen.has(key)) { seen.add(key); points.push(p); }
+          }
+        } catch {
+          // a failed chunk shouldn't drop the points already found
+        }
+      }
+      return { ok: true, data: points.slice(0, 5) }; // keep it digestible
     }
 
     case 'GENERATE_GRAMMAR': {
@@ -797,6 +821,26 @@ async function cachePut(key, data) {
     keys.slice(0, keys.length - CACHE_MAX).forEach(k => delete translationCache[k]);
   }
   await chrome.storage.local.set({ translationCache });
+}
+
+// Recently looked-up words (selection/manual translate), newest first, deduped
+// by word. Distinct from the LRU cache: this is a user-facing "查词历史" list.
+const HISTORY_MAX = 50;
+
+async function recordTranslateHistory(data) {
+  if (!data || !data.word) return;
+  const { translateHistory = [] } = await chrome.storage.local.get('translateHistory');
+  const word = String(data.word);
+  const entry = {
+    word,
+    phonetic: data.phonetic || '',
+    pos: data.pos || '',
+    translation: data.translation || '',
+    at: Date.now()
+  };
+  const next = [entry, ...translateHistory.filter(h => h.word.toLowerCase() !== word.toLowerCase())]
+    .slice(0, HISTORY_MAX);
+  await chrome.storage.local.set({ translateHistory: next });
 }
 
 // ============================================================
