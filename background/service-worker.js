@@ -446,8 +446,11 @@ async function handleMessage(message) {
     }
 
     case 'TTS': {
-      const audioBase64 = await googleTTS(message.word);
-      return { ok: true, audio: audioBase64 };
+      // Youdao (real human recordings) → Google Translate TTS → (page-side
+      // speechSynthesis if both fail). ok:false lets speak() fall back locally.
+      const result = await fetchTTS(message.word);
+      if (!result) return { ok: false, error: 'TTS 不可用' };
+      return { ok: true, audio: result.audio, source: result.source };
     }
 
     case 'JUDGE_SENTENCE': {
@@ -742,17 +745,47 @@ async function cachePut(key, data) {
 }
 
 // ============================================================
-// Google Translate TTS
+// Text-to-speech (fallback chain)
 // ============================================================
-async function googleTTS(text) {
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=${encodeURIComponent(text)}`;
+// Both sources are unofficial free endpoints returning MP3. Youdao is first:
+// its dictionary voices are real human recordings — much better than Google's
+// synthesized voice for vocabulary study — and it's fast from China. Google
+// Translate TTS is the fallback; if both fail the page uses speechSynthesis.
+async function fetchMp3AsBase64(url) {
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`TTS request failed: ${resp.status}`);
-  const buf = await resp.arrayBuffer();
-  const bytes = new Uint8Array(buf);
+  if (!resp.ok) throw new Error(`TTS ${resp.status}`);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  // reject tiny/HTML error bodies (an endpoint may 200 with a non-audio page)
+  const type = resp.headers.get('Content-Type') || '';
+  if (bytes.length < 512 || /text|html|json/i.test(type)) throw new Error('TTS 非音频响应');
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const STEP = 0x8000;
+  for (let i = 0; i < bytes.length; i += STEP) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + STEP));
   }
   return btoa(binary);
+}
+
+// type=2 → US pronunciation (type=1 is UK); works for words and whole sentences
+function youdaoTTS(text) {
+  return fetchMp3AsBase64(
+    `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`
+  );
+}
+
+function googleTTS(text) {
+  return fetchMp3AsBase64(
+    `https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=${encodeURIComponent(text)}`
+  );
+}
+
+async function fetchTTS(text) {
+  for (const [source, fn] of [['youdao', youdaoTTS], ['google', googleTTS]]) {
+    try {
+      return { audio: await fn(text), source };
+    } catch {
+      // try the next source
+    }
+  }
+  return null; // page falls back to speechSynthesis
 }
