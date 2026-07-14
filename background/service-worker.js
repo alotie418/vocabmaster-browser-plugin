@@ -550,7 +550,10 @@ async function handleMessage(message) {
       if (!config.apiUrl || !config.apiToken) {
         return { ok: false, error: '未配置 Worker API' };
       }
-      const ALLOWED = ['explanation', 'examples', 'exercises', 'topic'];
+      // produced/mastery are allowed so the 造句挑战 can latch production
+      // (unlocking 已掌握) WITHOUT rescheduling or counting a review — no SRS
+      // scheduling columns (due_date/interval/ease/reps) are exposed here.
+      const ALLOWED = ['explanation', 'examples', 'exercises', 'topic', 'produced', 'mastery'];
       const fields = {};
       for (const k of ALLOWED) if (k in (message.fields || {})) fields[k] = message.fields[k];
       if (Object.keys(fields).length === 0) return { ok: true };
@@ -872,8 +875,14 @@ async function processEnrichBatch() {
 // point's pool in the background so reviews rarely have to generate live.
 // Work is re-derived from the API each tick, so a killed service worker
 // just resumes on the next alarm.
-function startGrammarGen() {
-  chrome.storage.local.set({ grammarGenState: { active: true } });
+async function startGrammarGen() {
+  // Preserve the accumulated 3-strike `failed` map: startGrammarGen fires on
+  // every save AND every review that depletes a pool, so wiping it here would
+  // reset the give-up counter and let an unproducible point retry forever.
+  const { grammarGenState } = await chrome.storage.local.get('grammarGenState');
+  await chrome.storage.local.set({
+    grammarGenState: { active: true, failed: grammarGenState?.failed || {} }
+  });
   chrome.alarms?.create('grammarGenTick', { periodInMinutes: 1 });
   processGrammarGenBatch(); // first batch immediately; the alarm continues it
 }
@@ -911,9 +920,24 @@ async function processGrammarGenBatch() {
     for (const point of pending.slice(0, batchSize)) {
       try {
         const fresh = await callGrammarPointExercises(point, config);
-        await dbUpdateGrammarPoint(
-          point.id, { exercises: capExercisePool(point.exercises, fresh) }, config
-        );
+        // Re-read the point so we merge onto its CURRENT pool, not the (up to
+        // ~48s old) batch snapshot — a concurrent review may have flagged a 错题
+        // meanwhile, which a snapshot-based overwrite would clobber.
+        let current = point;
+        try {
+          const { data } = await dbGetGrammarPoints(config, { limit: 1000 });
+          current = data.find(p => p.id === point.id) || point;
+        } catch {}
+        const merged = capExercisePool(current.exercises, fresh);
+        if (!grammarNeedsExercises(current)) {
+          // a concurrent write already filled the pool — nothing to do, no strike
+        } else if (freshCount(merged) <= freshCount(current.exercises)) {
+          // AI produced nothing usable (empty / all-deduped / typeless): count it
+          // as a strike so the 3-strike skip still guarantees the queue drains.
+          failed[point.id] = (failed[point.id] || 0) + 1;
+        } else {
+          await dbUpdateGrammarPoint(point.id, { exercises: merged }, config);
+        }
       } catch {
         failed[point.id] = (failed[point.id] || 0) + 1;
       }
@@ -934,6 +958,16 @@ function isNetworkError(e) {
   return e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(e.message || '');
 }
 
+// Serialize every read-modify-write of the pendingSync queue: two concurrent
+// offline saves (e.g. selection bubble + context menu) would otherwise both
+// read the same base array and the second set() would drop the first's word.
+let pendingSyncLock = Promise.resolve();
+function withPendingSyncLock(fn) {
+  const run = () => fn();
+  pendingSyncLock = pendingSyncLock.then(run, run);
+  return pendingSyncLock;
+}
+
 async function saveWordWithFallback(wordData, config) {
   try {
     const data = await dbSaveWord(wordData, config);
@@ -944,9 +978,11 @@ async function saveWordWithFallback(wordData, config) {
     // Persistent API errors (duplicate, RLS, bad key) must surface to the user,
     // otherwise words silently pile up in a queue that can never flush.
     if (isNetworkError(e)) {
-      const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
-      pendingSync.push({ ...wordData, _queuedAt: Date.now() });
-      await chrome.storage.local.set({ pendingSync });
+      await withPendingSyncLock(async () => {
+        const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
+        pendingSync.push({ ...wordData, _queuedAt: Date.now() });
+        await chrome.storage.local.set({ pendingSync });
+      });
       return { ok: true, offline: true };
     }
     return { ok: false, error: e.message };
@@ -958,27 +994,31 @@ async function saveWordWithFallback(wordData, config) {
 // retrying it forever and silently on every future save
 const MAX_SYNC_ATTEMPTS = 5;
 
-async function flushPendingSync(config) {
-  const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
-  if (pendingSync.length === 0) return;
+function flushPendingSync(config) {
+  // Under the same lock as the offline append, so a word queued mid-flush isn't
+  // clobbered by the final set(remaining).
+  return withPendingSyncLock(async () => {
+    const { pendingSync = [] } = await chrome.storage.local.get('pendingSync');
+    if (pendingSync.length === 0) return;
 
-  const remaining = [];
-  for (const item of pendingSync) {
-    try {
-      const { _queuedAt, _attempts, ...wordData } = item;
-      await dbSaveWord(wordData, config);
-    } catch (e) {
-      // A word saved elsewhere in the meantime is done — drop it
-      if (e.code === 'DUPLICATE') continue;
-      const attempts = (item._attempts || 0) + 1;
-      if (attempts < MAX_SYNC_ATTEMPTS) {
-        remaining.push({ ...item, _attempts: attempts });
-      } else {
-        console.warn(`VocabMaster: 放弃同步「${item.word}」，已重试 ${attempts} 次仍失败`, e.message);
+    const remaining = [];
+    for (const item of pendingSync) {
+      try {
+        const { _queuedAt, _attempts, ...wordData } = item;
+        await dbSaveWord(wordData, config);
+      } catch (e) {
+        // A word saved elsewhere in the meantime is done — drop it
+        if (e.code === 'DUPLICATE') continue;
+        const attempts = (item._attempts || 0) + 1;
+        if (attempts < MAX_SYNC_ATTEMPTS) {
+          remaining.push({ ...item, _attempts: attempts });
+        } else {
+          console.warn(`VocabMaster: 放弃同步「${item.word}」，已重试 ${attempts} 次仍失败`, e.message);
+        }
       }
     }
-  }
-  await chrome.storage.local.set({ pendingSync: remaining });
+    await chrome.storage.local.set({ pendingSync: remaining });
+  });
 }
 
 // ============================================================

@@ -6,7 +6,7 @@ import {
 } from './lib/ui-shared.js';
 import { GRAMMAR_TOPICS, topicName } from './lib/grammar-topics.js';
 import { capExercisePool } from './lib/grammar-pool.js';
-import { computeNextReview } from './lib/srs.js';
+import { computeNextReview, masteryFor } from './lib/srs.js';
 import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
 import { bestScore, similarity } from './lib/pronunciation.js';
 import { getConfig } from './lib/storage.js';
@@ -160,9 +160,12 @@ async function renderComposeChallenge() {
     const resp = await chrome.runtime.sendMessage({ type: 'GET_GRAMMAR_POINTS', options: { limit: 1000 } });
     if (!resp.ok || resp.data.length === 0) { el.innerHTML = ''; return; }
     const now = new Date().toISOString();
-    // prefer a due point still lacking production, else anything not yet mastered
+    // Target an UNPRODUCED point (the challenge exists to unlock production);
+    // a produced point gains nothing here. Prefer a due one for relevance.
+    // The pass latches `produced` only (see startComposeChallenge) — it never
+    // reschedules — so picking a not-due point is safe.
     const target = resp.data.find(p => !p.produced && p.due_date && p.due_date <= now)
-      || resp.data.find(p => (p.mastery || 0) < 2);
+      || resp.data.find(p => !p.produced);
     if (!target) { el.innerHTML = ''; return; }
     el.innerHTML = `
       <div class="compose-challenge">
@@ -205,11 +208,14 @@ async function startComposeChallenge(p) {
       challengeDone = true;
       ex.used = (ex.used || 0) + 1;
       ex.missed = false;
-      const fields = computeNextReview('good', p, undefined, { produced: true });
-      Object.assign(p, fields);
+      // Bonus drill, NOT a scheduled review: latch `produced` (and recompute
+      // mastery) only — do not advance the SM-2 schedule or count a review, so
+      // a not-due point isn't pushed out and today's grammar count isn't inflated.
+      p.produced = 1;
+      p.mastery = masteryFor(p.interval || 0, 1);
       chrome.runtime.sendMessage({
-        type: 'UPDATE_GRAMMAR_REVIEW', id: p.id,
-        fields: { ...fields, exercises: p.exercises }, correct: true
+        type: 'UPDATE_GRAMMAR_POINT', id: p.id,
+        fields: { exercises: p.exercises, produced: 1, mastery: p.mastery }
       }).catch(() => {});
       await chrome.storage.local.set({ composeChallengeDay: localDateStr() });
       const head = document.querySelector('.compose-challenge-head');
@@ -568,6 +574,10 @@ async function refreshGrammarHub() {
 
 function paintGrammarReviewBar() {
   const bar = document.getElementById('grammar-review-bar');
+  // Don't resurrect the bar over an in-progress review: the 今日→语法复习 button
+  // fires the tab handler (async refreshGrammarHub) AND startGrammarReview, which
+  // race; without this guard a late refresh un-hides the bar atop the review.
+  if (grReviewActive) { bar.classList.add('hidden'); return; }
   const now = new Date().toISOString();
   const due = grammarRows.filter(p => p.due_date && p.due_date <= now).length;
   if (due === 0) { bar.classList.add('hidden'); return; }
@@ -602,7 +612,8 @@ document.getElementById('grammar-library-list').addEventListener('click', async 
   const resp = await chrome.runtime.sendMessage({ type: 'DELETE_GRAMMAR_POINT', id: row.dataset.id });
   if (!resp.ok) { alert('删除失败：' + resp.error); return; }
   grammarRows = grammarRows.filter(p => p.id !== row.dataset.id);
-  row.remove();
+  // repaint the library too (updates the count and hides the block when empty)
+  paintGrammarLibrary();
   paintGrammarReviewBar();
   paintGrammarTopicMap();
   paintGrammarMistakes();
@@ -723,10 +734,11 @@ async function learnSyllabusPoint(btn) {
       }
     });
   } catch (e2) {
-    btn.disabled = false;
-    btn.textContent = '学习';
     alert('生成失败：' + e2.message);
   } finally {
+    // always re-enable: on the success path the preview is shown but the user
+    // may decline to save and want to regenerate, so the 学习 button must live.
+    btn.disabled = false;
     if (btn.textContent === '生成中…') btn.textContent = '学习';
   }
 }
@@ -738,7 +750,7 @@ function paintGrammarMistakes() {
   const items = [];
   for (const p of grammarRows) {
     for (const ex of (Array.isArray(p.exercises) ? p.exercises : [])) {
-      if (ex && ex.missed) items.push({ p, ex });
+      if (ex && ex.missed && GRAMMAR_EX_TYPES.includes(ex.type)) items.push({ p, ex });
     }
   }
   if (items.length === 0) { block.classList.add('hidden'); return; }
@@ -776,6 +788,10 @@ let grQueue = [];
 let grIndex = 0;
 let grDone = false;       // current point already graded (one grade per point)
 let grReviewedCount = 0;
+let grReviewActive = false; // a review session is on screen (guards the review bar)
+// Only these render+bind in ui-shared; an off-spec AI type must be skipped, not
+// served (it would paint a header-only card that can never report → soft-lock).
+const GRAMMAR_EX_TYPES = ['fill', 'correct', 'compose'];
 // bindGrammarCard needs a session; review keeps score via SRS, not 正确率
 const grNullSession = { reset() {}, record() {} };
 
@@ -797,6 +813,7 @@ async function startGrammarReview() {
     grQueue = points;
     grIndex = 0;
     grReviewedCount = 0;
+    grReviewActive = true;
     document.getElementById('grammar-review-bar').classList.add('hidden');
     area.classList.remove('hidden');
     renderGrammarReview();
@@ -810,7 +827,8 @@ async function startGrammarReview() {
 // ripe) → ③ freshest unused non-compose → ④ least-served anything → ⑤ null
 // (caller generates on demand).
 function pickGrammarExercise(p) {
-  const pool = (Array.isArray(p.exercises) ? p.exercises : []).filter(e => e && e.type);
+  const pool = (Array.isArray(p.exercises) ? p.exercises : [])
+    .filter(e => e && GRAMMAR_EX_TYPES.includes(e.type));
   if (pool.length === 0) return null;
   const missed = pool.filter(e => e.missed)
     .sort((a, b) => (a.missed_at || '').localeCompare(b.missed_at || ''));
@@ -867,7 +885,10 @@ async function renderGrammarReview() {
 }
 
 function finishGrammarReview(p, ex, isCorrect, type) {
-  if (grDone) return; // first graded action wins (e.g. peek-then-judge)
+  // Ignore a grade for the wrong point: `grDone` blocks a repeat on the current
+  // card; the `p !== current` check blocks a late async judge callback from a
+  // card the user has already advanced past (it must never grade the new point).
+  if (grDone || p !== grQueue[grIndex]) return;
   grDone = true;
   grReviewedCount++;
   const now = new Date().toISOString();
@@ -897,6 +918,7 @@ async function nextGrammarReview() {
     renderGrammarReview();
   } else {
     document.getElementById('grammar-review-area').classList.add('hidden');
+    grReviewActive = false; // session over — let the bar paint again
     celebrate();
     updateDueCount();
     await refreshGrammarHub();
@@ -1461,7 +1483,18 @@ function recordPron() {
   };
   rec.onend = () => {
     stopPronMeter();
-    if (pronRec !== rec) return; // aborted by stopPronRec — a newer render owns the UI
+    if (pronRec !== rec) {
+      // Aborted by stopPronRec (tab switch / advance / superseded). If no newer
+      // recognition took over (pronRec===null) and this card was never answered,
+      // the button is stuck mid-listening — restore it so the 🎤 isn't dead when
+      // the user returns to the tab. (A newer record set pronRec≠null owns the UI.)
+      if (pronRec === null && !pronDone &&
+          document.getElementById('pron-next-row').classList.contains('hidden')) {
+        btn.disabled = false;
+        btn.textContent = '🎤 点击朗读';
+      }
+      return;
+    }
     pronRec = null;
     if (got || pronDone || errored) return;
     // ended with no result and no error: the classic "mic delivers silence" signature
