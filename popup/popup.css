@@ -1261,3 +1261,7 @@ textarea:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 语法点入库 (grammar capture buttons) */
+.grammar-save-point { margin-top: 10px; }
+.grammar-save-offer { margin-top: 8px; display: inline-block; }

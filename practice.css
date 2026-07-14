@@ -1116,6 +1116,9 @@ textarea:focus-visible {
 .btn-danger:hover { background: #fce4ec; }
 html[data-theme-resolved="dark"] .btn-danger { background: var(--vm-surface-alt); }
 html[data-theme-resolved="dark"] .btn-danger:hover { background: #3a1a22; }
+html[data-theme-resolved="dark"] .grammar-lib-row { border-bottom-color: #3a3b3c; }
+html[data-theme-resolved="dark"] .grammar-lib-topic { background: #3a3b3c; color: #9aa0a6; }
+html[data-theme-resolved="dark"] .grammar-lib-mastery.m2 { color: #6bbf73; }
 .word-check {
   accent-color: var(--vm-primary);
   margin-right: 12px;
@@ -1406,7 +1409,49 @@ html[data-theme-resolved="dark"] .btn-danger:hover { background: #3a1a22; }
   border-bottom: 1px solid var(--vm-line);
 }
 .reading-grammar-point:last-child { border-bottom: none; }
-.rgp-title { font-size: 14px; font-weight: 600; color: var(--vm-primary); }
+.rgp-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--vm-primary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.rgp-actions { text-align: right; margin-bottom: 8px; }
+
+/* 语法点库 (saved grammar points) */
+.grammar-library { margin-top: 28px; }
+.grammar-library-title { font-weight: 700; margin-bottom: 10px; }
+.grammar-lib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eee;
+}
+.grammar-lib-point { flex: 1; font-weight: 600; }
+.grammar-lib-topic {
+  font-size: 12px;
+  color: #666;
+  background: #f0f0f0;
+  border-radius: 10px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.grammar-lib-mastery { font-size: 12px; color: #888; white-space: nowrap; }
+.grammar-lib-mastery.m2 { color: #2e7d32; }
+.grammar-lib-del {
+  border: none;
+  background: none;
+  color: #bbb;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.grammar-lib-del:hover { color: #c62828; }
+.grammar-save-point { margin-top: 10px; }
+.grammar-save-offer { margin-top: 8px; display: inline-block; }
 .rgp-desc { font-size: 13px; color: var(--vm-ink); margin-top: 4px; line-height: 1.6; }
 .rgp-example {
   font-size: 13px;

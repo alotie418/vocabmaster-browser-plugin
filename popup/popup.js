@@ -3,7 +3,7 @@ import { AI_PRESETS } from '../lib/gemini.js';
 import {
   escapeHtml, enrichmentHtml, examplesHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
-  createGrammarSession, renderGrammarCardHtml, bindGrammarCard
+  createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture
 } from '../lib/ui-shared.js';
 
 // ============================================================
@@ -570,6 +570,8 @@ document.getElementById('btn-fullscreen').addEventListener('click', () => {
 let grammarExercises = [];
 let grammarIndex = 0;
 const grammarSession = createGrammarSession(document.getElementById('grammar-stats'));
+// 入库 button + 错题 capture for the generated point (shared factory with practice)
+const grammarCapture = createGrammarCapture(showToast);
 
 document.getElementById('btn-generate-grammar').addEventListener('click', generateGrammar);
 
@@ -600,13 +602,14 @@ async function generateGrammar() {
     grammarExercises = data.exercises || [];
     grammarIndex = 0;
 
-    // Show grammar point
+    // Show grammar point (with an 入库 button so it can join the library)
     if (data.grammar_point) {
       const pointEl = document.getElementById('grammar-point');
       pointEl.innerHTML = `
         <div class="grammar-point-title">${escapeHtml(data.grammar_point)}</div>
         <div class="grammar-point-desc">${escapeHtml(data.grammar_explanation || '')}</div>
       `;
+      grammarCapture.arm(data, pointEl);
       pointEl.classList.remove('hidden');
     }
 
@@ -633,7 +636,9 @@ function renderGrammarExercise() {
     `${grammarIndex + 1} / ${grammarExercises.length}`;
 
   area.innerHTML = renderGrammarCardHtml(ex, grammarIndex);
-  bindGrammarCard(area, ex, grammarIndex, grammarSession, showToast);
+  bindGrammarCard(area, ex, grammarIndex, grammarSession, showToast, {
+    onResult: (isCorrect, { explainEl }) => { if (!isCorrect) grammarCapture.onMiss(ex, explainEl); }
+  });
 }
 
 document.getElementById('btn-grammar-prev').addEventListener('click', () => {
