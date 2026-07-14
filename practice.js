@@ -1,7 +1,8 @@
 import {
   escapeHtml, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
-  createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture
+  createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture,
+  fetchDueGrammarSession
 } from './lib/ui-shared.js';
 import { topicName } from './lib/grammar-topics.js';
 import { computeNextReview } from './lib/srs.js';
@@ -26,7 +27,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'reading') refreshReadingHistoryOptions();
-    if (tab.dataset.tab === 'grammar') refreshGrammarLibrary();
+    if (tab.dataset.tab === 'grammar') { refreshGrammarReviewBar(); refreshGrammarLibrary(); }
     if (tab.dataset.tab === 'stats') renderStats();
   });
 });
@@ -102,16 +103,20 @@ async function renderToday() {
       days.push(`<i class="hm-cell hm-${heatLevel(r)}" title="${key}：${r} 次复习"></i>`);
     }
 
+    const vocabTotal = counts.reviews + counts.news; // the flashcard session's workload
+    const grammarDue = counts.grammarDue || 0;
     el.innerHTML = `
       <div class="today-greeting">${s.streak > 0 ? `🔥 已连续打卡 ${s.streak} 天` : '👋 开始今天的学习吧'}</div>
-      <div class="stats-grid">
+      <div class="stats-grid cols-5">
         <div class="stat-tile"><div class="stat-num">${counts.reviews}</div><div class="stat-label">待复习</div></div>
         <div class="stat-tile"><div class="stat-num">${counts.news}</div><div class="stat-label">可学新词</div></div>
+        <div class="stat-tile"><div class="stat-num">${grammarDue}</div><div class="stat-label">语法待复习</div></div>
         <div class="stat-tile"><div class="stat-num">${s.todayCount || 0}</div><div class="stat-label">今日已复习</div></div>
         <div class="stat-tile"><div class="stat-num">${newLabel}</div><div class="stat-label">新词进度</div></div>
       </div>
       <div class="today-actions">
-        <button id="btn-today-review" class="btn-primary">📖 开始复习${counts.total ? `（${counts.total}）` : ''}</button>
+        <button id="btn-today-review" class="btn-primary">📖 开始复习${vocabTotal ? `（${vocabTotal}）` : ''}</button>
+        ${grammarDue > 0 ? `<button id="btn-today-grammar" class="btn-secondary">📝 语法复习（${grammarDue}）</button>` : ''}
         <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
         <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
       </div>
@@ -121,6 +126,10 @@ async function renderToday() {
       document.querySelector('.tab[data-tab="flashcard"]').click();
       document.getElementById('flashcard-mode').value = 'due';
       startPractice();
+    });
+    document.getElementById('btn-today-grammar')?.addEventListener('click', () => {
+      document.querySelector('.tab[data-tab="grammar"]').click();
+      startGrammarReview();
     });
     document.getElementById('btn-today-quiz').addEventListener('click', () => {
       document.querySelector('.tab[data-tab="quiz"]').click();
@@ -390,7 +399,7 @@ async function updateDueCount() {
     const resp = await chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' });
     if (resp.ok) {
       el.textContent = resp.total > 0
-        ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个`
+        ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个${resp.grammarDue ? ` · 语法 ${resp.grammarDue} 个` : ''}`
         : '今日任务已完成 ✓';
     }
   } catch {}
@@ -497,6 +506,165 @@ document.getElementById('grammar-library-list').addEventListener('click', async 
   if (resp.ok) row.remove();
   else alert('删除失败：' + resp.error);
 });
+
+// ============================================================
+// 语法复习 (SRS review of saved grammar points)
+// ============================================================
+// The exercise IS the recall test (no flip/self-grade): correct → good,
+// wrong → again, exactly like quiz. produced latches only on a compose pass,
+// mirroring the vocab production-gated mastery.
+let grQueue = [];
+let grIndex = 0;
+let grDone = false;       // current point already graded (one grade per point)
+let grReviewedCount = 0;
+// bindGrammarCard needs a session; review keeps score via SRS, not 正确率
+const grNullSession = { reset() {}, record() {} };
+
+document.getElementById('btn-start-grammar-review').addEventListener('click', startGrammarReview);
+document.getElementById('btn-gr-next').addEventListener('click', nextGrammarReview);
+document.getElementById('btn-gr-explain').addEventListener('click', () => {
+  document.getElementById('gr-explain').classList.remove('hidden');
+  document.getElementById('btn-gr-explain').classList.add('hidden');
+});
+
+// Count line + start button above the free-practice controls
+async function refreshGrammarReviewBar() {
+  const bar = document.getElementById('grammar-review-bar');
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'GET_GRAMMAR_POINTS',
+      options: { due: new Date().toISOString(), limit: 1, slim: true }
+    });
+    if (!resp.ok || resp.total === 0) { bar.classList.add('hidden'); return; }
+    document.getElementById('grammar-review-count').textContent = `今日待复习语法点：${resp.total}`;
+    document.getElementById('btn-start-grammar-review').classList.remove('hidden');
+    bar.classList.remove('hidden');
+  } catch {
+    bar.classList.add('hidden');
+  }
+}
+
+async function startGrammarReview() {
+  const area = document.getElementById('grammar-review-area');
+  try {
+    const { points } = await fetchDueGrammarSession();
+    if (points.length === 0) {
+      refreshGrammarReviewBar();
+      return;
+    }
+    grQueue = points;
+    grIndex = 0;
+    grReviewedCount = 0;
+    document.getElementById('grammar-review-bar').classList.add('hidden');
+    area.classList.remove('hidden');
+    renderGrammarReview();
+  } catch (e) {
+    alert('无法加载语法复习：' + e.message);
+  }
+}
+
+// Pick what to test on a due point:
+// ① oldest 错题 → ② the mastery-unlocking compose (needs production, interval
+// ripe) → ③ freshest unused non-compose → ④ least-served anything → ⑤ null
+// (caller generates on demand).
+function pickGrammarExercise(p) {
+  const pool = (Array.isArray(p.exercises) ? p.exercises : []).filter(e => e && e.type);
+  if (pool.length === 0) return null;
+  const missed = pool.filter(e => e.missed)
+    .sort((a, b) => (a.missed_at || '').localeCompare(b.missed_at || ''));
+  if (missed.length) return missed[0];
+  if (!p.produced && (p.interval || 0) >= 3) {
+    const compose = pool.find(e => e.type === 'compose' && !e.used);
+    if (compose) return compose;
+  }
+  const fresh = pool.filter(e => !e.used && e.type !== 'compose')
+    .sort((a, b) => (b.added_at || '').localeCompare(a.added_at || ''));
+  if (fresh.length) return fresh[0];
+  return pool.slice().sort((a, b) => (a.used || 0) - (b.used || 0))[0];
+}
+
+async function renderGrammarReview() {
+  const p = grQueue[grIndex];
+  grDone = false;
+  document.getElementById('gr-progress').textContent = `${grIndex + 1} / ${grQueue.length}`;
+  document.getElementById('gr-topic-chip').textContent = topicName(p.topic);
+  document.getElementById('gr-point-name').textContent = p.point;
+  const cue = (Array.isArray(p.examples) ? p.examples : []).map(e => e && e.en).filter(Boolean)[0];
+  const cueEl = document.getElementById('gr-cue');
+  cueEl.textContent = cue || '';
+  cueEl.classList.toggle('hidden', !cue);
+  const explain = document.getElementById('gr-explain');
+  explain.textContent = p.explanation || '（暂无讲解）';
+  explain.classList.add('hidden');
+  document.getElementById('btn-gr-explain').classList.remove('hidden');
+  document.getElementById('gr-next-row').classList.add('hidden');
+
+  const mount = document.getElementById('gr-exercise-mount');
+  mount.innerHTML = '';
+  let ex = pickGrammarExercise(p);
+  if (!ex) {
+    // pool empty (backfill hasn't reached this point yet) → one live call
+    mount.innerHTML = '<div class="loading">AI 出题中</div>';
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'GENERATE_GRAMMAR_FOR_POINT', point: p });
+      if (resp.ok) { p.exercises = resp.data; ex = pickGrammarExercise(p); }
+    } catch {}
+    if (!ex) {
+      mount.innerHTML = '<div class="empty-state">出题失败，本题跳过（不计成绩）</div>';
+      document.getElementById('gr-next-row').classList.remove('hidden');
+      grDone = true; // skip: no grade recorded, point stays due
+      return;
+    }
+    mount.innerHTML = '';
+  }
+
+  mount.innerHTML = renderGrammarCardHtml(ex, 0, { mode: 'review' });
+  bindGrammarCard(mount, ex, 0, grNullSession, msg => alert(msg), {
+    onResult: (isCorrect, { type }) => finishGrammarReview(p, ex, isCorrect, type)
+  });
+}
+
+function finishGrammarReview(p, ex, isCorrect, type) {
+  if (grDone) return; // first graded action wins (e.g. peek-then-judge)
+  grDone = true;
+  grReviewedCount++;
+  const now = new Date().toISOString();
+  if (isCorrect) {
+    ex.used = (ex.used || 0) + 1;
+    ex.missed = false;
+  } else {
+    ex.missed = true; // becomes 错题, served first next time
+    ex.missed_at = now;
+  }
+  // speaking a correct sentence with the pattern = production (unlocks 已掌握)
+  const produced = isCorrect && type === 'compose';
+  const fields = computeNextReview(isCorrect ? 'good' : 'again', p, undefined, { produced });
+  Object.assign(p, fields);
+  chrome.runtime.sendMessage({
+    type: 'UPDATE_GRAMMAR_REVIEW',
+    id: p.id,
+    fields: { ...fields, exercises: p.exercises },
+    correct: isCorrect
+  }).catch(() => {});
+  document.getElementById('gr-next-row').classList.remove('hidden');
+}
+
+function nextGrammarReview() {
+  if (grIndex < grQueue.length - 1) {
+    grIndex++;
+    renderGrammarReview();
+  } else {
+    document.getElementById('grammar-review-area').classList.add('hidden');
+    const bar = document.getElementById('grammar-review-bar');
+    document.getElementById('grammar-review-count').textContent =
+      `本轮语法复习完成 🎉（共 ${grReviewedCount} 个）`;
+    document.getElementById('btn-start-grammar-review').classList.add('hidden');
+    bar.classList.remove('hidden');
+    celebrate();
+    refreshGrammarLibrary();
+    updateDueCount();
+  }
+}
 
 // ============================================================
 // Quiz (active recall)
@@ -795,11 +963,12 @@ async function renderStats() {
   const el = document.getElementById('stats-area');
   el.innerHTML = '<div class="loading">加载中</div>';
   try {
-    const [wordsResp, daily, counts, hist] = await Promise.all([
+    const [wordsResp, daily, counts, hist, grammarResp] = await Promise.all([
       chrome.runtime.sendMessage({ type: 'GET_WORDS', options: { limit: 5000 } }),
       chrome.runtime.sendMessage({ type: 'GET_DAILY_STATS' }),
       chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' }),
-      chrome.runtime.sendMessage({ type: 'GET_REVIEW_HISTORY' })
+      chrome.runtime.sendMessage({ type: 'GET_REVIEW_HISTORY' }),
+      chrome.runtime.sendMessage({ type: 'GET_GRAMMAR_POINTS', options: { limit: 1000, slim: true } }).catch(() => null)
     ]);
     if (!wordsResp.ok) throw new Error(wordsResp.error || '加载失败');
 
@@ -822,6 +991,7 @@ async function renderStats() {
         <div class="stat-tile"><div class="stat-num">${total}</div><div class="stat-label">总词数</div></div>
         <div class="stat-tile"><div class="stat-num">${dueTotal}</div><div class="stat-label">今日待学</div></div>
       </div>
+      ${grammarStatLine(grammarResp, daily)}
       ${retentionHtml(ret)}
       <div class="mastery-overview">
         <div class="mastery-bar">
@@ -843,6 +1013,14 @@ async function renderStats() {
   } catch (e) {
     el.innerHTML = `<div class="empty-state">无法加载统计：${escapeHtml(e.message)}</div>`;
   }
+}
+
+// One-line grammar-library summary for the 数据 tab (hidden while empty)
+function grammarStatLine(grammarResp, daily) {
+  if (!grammarResp?.ok || !grammarResp.total) return '';
+  const mastered = grammarResp.data.filter(p => (p.mastery || 0) >= 2).length;
+  const today = daily?.ok ? (daily.todayGrammar || 0) : 0;
+  return `<div class="grammar-stat-line">📚 语法点 ${grammarResp.total} 个 · 已掌握 ${mastered} 个 · 今日语法复习 ${today} 次</div>`;
 }
 
 // 顽固词 (leeches): words forgotten many times (high lapses) — repetition isn't

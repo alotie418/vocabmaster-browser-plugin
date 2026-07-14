@@ -264,6 +264,24 @@
 
     <!-- 语法练习 Tab -->
     <section id="tab-grammar" class="tab-panel">
+      <div id="grammar-review-bar" class="grammar-review-bar hidden">
+        <span id="grammar-review-count"></span>
+        <button id="btn-start-grammar-review" class="btn-primary btn-sm">开始语法复习</button>
+      </div>
+      <div id="grammar-review-area" class="grammar-review-area hidden">
+        <div class="grammar-review-head">
+          <span id="gr-progress" class="pronounce-progress"></span>
+          <span id="gr-topic-chip" class="grammar-lib-topic"></span>
+        </div>
+        <div id="gr-point-name" class="grammar-review-point"></div>
+        <div id="gr-cue" class="grammar-review-cue"></div>
+        <button id="btn-gr-explain" class="btn-secondary btn-sm">💡 显示讲解</button>
+        <div id="gr-explain" class="grammar-review-explain hidden"></div>
+        <div id="gr-exercise-mount"></div>
+        <div id="gr-next-row" class="pronounce-next hidden">
+          <button id="btn-gr-next" class="btn-primary btn-sm">下一个 →</button>
+        </div>
+      </div>
       <div class="grammar-controls">
         <select id="grammar-type">
           <option value="mixed">综合练习</option>
