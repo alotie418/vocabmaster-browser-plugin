@@ -1553,7 +1553,8 @@ html[data-theme-resolved="dark"] .grammar-stat-line { background: var(--vm-surfa
 }
 .gtm-extra-title { font-size: 12px; color: #888; margin: 12px 0 4px; }
 .gtm-example { margin-top: 8px; font-size: 14px; }
-.gtm-example-zh { color: #888; font-size: 13px; }
+/* lives inside .grammar-point-card (blue gradient) — must stay readable on it */
+.gtm-example-zh { color: rgba(255, 255, 255, 0.85); font-size: 13px; }
 .gtm-mistake { margin-bottom: 14px; }
 .gtm-mistake-point { font-weight: 700; margin-bottom: 4px; color: var(--vm-primary); }
 .grammar-mistakes-hint { font-size: 12px; color: #999; margin-bottom: 10px; }
