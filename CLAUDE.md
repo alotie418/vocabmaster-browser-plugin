@@ -246,12 +246,20 @@ stripped before lookup.
     pro models can't disable thinking so the config is omitted for them.
     Response parsing must skip thought parts: `parts.find(p => p.text !== undefined && !p.thought)`,
     and check `finishReason === 'MAX_TOKENS'` and HTTP 429.
-  - **OpenAI-compatible** (`aiProvider: deepseek|moonshot|qwen|custom`):
+  - **OpenAI-compatible** (`aiProvider: deepseek|moonshot|qwen|glm|doubao|minimax|custom`):
     `POST {aiBaseUrl}/chat/completions` with `Bearer {aiApiKey}` (key optional — local
     Ollama), body `{model, messages, temperature, max_tokens}`. Checks
     `finish_reason === 'length'`, strips a leading `<think>` block (reasoning models).
     `AI_PRESETS` (exported, used by the settings form) prefills Gemini / DeepSeek / Kimi /
-    通义千问; `custom` covers OpenAI, Claude (OpenAI-compat layer), GLM, OpenRouter, Ollama.
+    通义千问 / 智谱 GLM / 豆包(火山方舟) / MiniMax; `custom` covers OpenAI, Claude
+    (OpenAI-compat layer), OpenRouter, Ollama. All three added Chinese providers are plain
+    OpenAI-compatible (standard `choices[0].message.content`), so no per-provider branch in
+    `requestOpenAI` — only the preset + host_permissions differ. Provider-specific notes:
+    GLM's base is `/api/paas/v4` (not `/v1`); 豆包/Ark takes a Model ID directly in the
+    `model` field (no self-created `ep-` endpoint id) but the model must be 开通'd in the Ark
+    console (and defaults to `doubao-1-5-pro-32k`, not a seed-1.6 thinking model, to avoid
+    reasoning tokens truncating answers under small `max_tokens`); MiniMax keys are
+    region-bound (`api.minimaxi.com` = 国内, `api.minimax.io` = 国际 — both in host_permissions).
     Preset hosts are in manifest `host_permissions`; custom endpoints get a runtime
     `chrome.permissions.request` (against `optional_host_permissions`) when settings save.
   - Prompts request strict JSON (no markdown fences) with fields:
@@ -285,7 +293,7 @@ stripped before lookup.
 | `apiToken` | Must match the Worker's `API_TOKEN` secret |
 | `geminiKey` | Gemini API Key (`AIza...`), used when `aiProvider` is `gemini` |
 | `userName` | User identifier, used as `user_id` in D1 |
-| `aiProvider` | `gemini` (default) / `deepseek` / `moonshot` / `qwen` / `custom` |
+| `aiProvider` | `gemini` (default) / `deepseek` / `moonshot` / `qwen` / `glm` / `doubao` / `minimax` / `custom` |
 | `aiBaseUrl` | OpenAI-compatible endpoint base, e.g. `https://api.deepseek.com/v1` (non-gemini) |
 | `aiModel` | Model name for either protocol, e.g. `gemini-2.5-flash` (gemini default) / `deepseek-chat` |
 | `aiApiKey` | Key for the OpenAI-compatible endpoint (optional for local Ollama) |
