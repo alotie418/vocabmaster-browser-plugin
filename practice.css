@@ -377,7 +377,8 @@ body {
 }
 
 .btn-ex-speak,
-.btn-ctx-speak {
+.btn-ctx-speak,
+.btn-word-speak {
   border: none;
   background: none;
   cursor: pointer;
