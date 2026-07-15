@@ -21,6 +21,10 @@
     "https://api.deepseek.com/*",
     "https://api.moonshot.cn/*",
     "https://dashscope.aliyuncs.com/*",
+    "https://open.bigmodel.cn/*",
+    "https://ark.cn-beijing.volces.com/*",
+    "https://api.minimaxi.com/*",
+    "https://api.minimax.io/*",
     "https://*.workers.dev/*",
     "https://translate.google.com/*",
     "https://dict.youdao.com/*"
