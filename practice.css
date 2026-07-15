@@ -476,6 +476,54 @@ body {
 .btn-good { background: #4A90D9; }
 .btn-easy { background: #4CAF50; }
 
+/* 句子记词 (sentence-based word learning) */
+.sentence-card {
+  background: var(--vm-surface);
+  border: 1px solid var(--vm-line);
+  border-radius: 14px;
+  box-shadow: var(--vm-shadow);
+  padding: 30px 24px 24px;
+  text-align: center;
+  max-width: 620px;
+  margin: 0 auto 18px;
+}
+.sentence-en {
+  font-family: var(--vm-serif);
+  font-size: 23px;
+  line-height: 1.6;
+  color: var(--vm-ink);
+}
+.sentence-en .ctx-hl {
+  background: #fff3cd;
+  color: #b8860b;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-weight: 700;
+}
+.sentence-card .btn-card-speak {
+  display: block;
+  margin: 10px auto 0;
+}
+.sentence-zh {
+  font-size: 15px;
+  color: var(--vm-muted);
+  margin-top: 8px;
+}
+.sentence-word-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--vm-line);
+}
+.sentence-word { font-size: 19px; font-weight: 700; color: var(--vm-primary-deep); }
+.sentence-phonetic { font-size: 14px; color: var(--vm-muted); }
+.sentence-pos { font-size: 13px; font-style: italic; color: var(--vm-muted); }
+.sentence-trans { font-size: 16px; color: var(--vm-ink); }
+
 .empty-state {
   text-align: center;
   padding: 60px 20px;
