@@ -1,6 +1,6 @@
 import {
   escapeHtml, renderWordList, refreshTagOptions,
-  applyFlashcardMode, createFlashcardSession, fetchDueSession, celebrate,
+  applyFlashcardMode, createFlashcardSession, createSentenceSession, fetchDueSession, celebrate,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture,
   fetchDueGrammarSession
 } from './lib/ui-shared.js';
@@ -25,6 +25,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tab.dataset.tab === 'today') renderToday();
     if (tab.dataset.tab === 'library') { loadWordLibrary(); ensureTagOptions(); }
     if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
+    if (tab.dataset.tab === 'sentence') { updateSentenceDueCount(); ensureTagOptions(); }
     if (tab.dataset.tab === 'quiz') ensureTagOptions();
     if (tab.dataset.tab === 'pronounce') ensureTagOptions();
     if (tab.dataset.tab === 'reading') refreshReadingHistoryOptions();
@@ -46,6 +47,7 @@ function refreshAllTagOptions(words) {
   refreshTagOptions(document.getElementById('flashcard-tag'), words);
   refreshTagOptions(document.getElementById('quiz-tag'), words);
   refreshTagOptions(document.getElementById('pronounce-tag'), words);
+  refreshTagOptions(document.getElementById('sentence-tag'), words);
 }
 async function ensureTagOptions() {
   if (tagOptionsLoaded) return;
@@ -117,6 +119,7 @@ async function renderToday() {
       </div>
       <div class="today-actions">
         <button id="btn-today-review" class="btn-primary">📖 开始复习${vocabTotal ? `（${vocabTotal}）` : ''}</button>
+        <button id="btn-today-sentence" class="btn-secondary">📚 句子记词</button>
         ${grammarDue > 0 ? `<button id="btn-today-grammar" class="btn-secondary">📝 语法复习（${grammarDue}）</button>` : ''}
         <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
         <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
@@ -128,6 +131,11 @@ async function renderToday() {
       document.querySelector('.tab[data-tab="flashcard"]').click();
       document.getElementById('flashcard-mode').value = 'due';
       startPractice();
+    });
+    document.getElementById('btn-today-sentence').addEventListener('click', () => {
+      document.querySelector('.tab[data-tab="sentence"]').click();
+      document.getElementById('sentence-mode').value = 'due';
+      startSentence();
     });
     document.getElementById('btn-today-grammar')?.addEventListener('click', () => {
       document.querySelector('.tab[data-tab="grammar"]').click();
@@ -482,6 +490,72 @@ async function updateDueCount() {
     if (resp.ok) {
       el.textContent = resp.total > 0
         ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个${resp.grammarDue ? ` · 语法 ${resp.grammarDue} 个` : ''}`
+        : '今日任务已完成 ✓';
+    }
+  } catch {}
+}
+
+// ============================================================
+// 句子记词 (sentence-based word learning)
+// ============================================================
+const sentenceSession = createSentenceSession({
+  onComplete: ({ reviewed }) => {
+    celebrate();
+    alert(`本轮句子记词 ${reviewed} 个 👍`);
+    updateSentenceDueCount();
+  }
+});
+
+document.getElementById('btn-start-sentence').addEventListener('click', startSentence);
+
+async function startSentence() {
+  const mode = document.getElementById('sentence-mode').value;
+  const tag = document.getElementById('sentence-tag').value;
+  const area = document.getElementById('sentence-area');
+  const empty = document.getElementById('sentence-empty');
+
+  try {
+    let cards;
+    if (mode === 'due') {
+      cards = (await fetchDueSession({ tag })).cards;
+    } else {
+      const options = { sort: 'created_at.desc', limit: 500 };
+      if (tag) options.tag = tag;
+      const response = await chrome.runtime.sendMessage({ type: 'GET_WORDS', options });
+      if (!response.ok) throw new Error(response.error || '加载失败');
+      cards = applyFlashcardMode(response.data, mode);
+    }
+    // only words that actually have a sentence to show (matches pickSentence)
+    cards = cards.filter(c => (Array.isArray(c.examples) && c.examples.some(e => e && e.en)) || c.context);
+
+    if (cards.length === 0) {
+      area.classList.add('hidden');
+      empty.classList.remove('hidden');
+      empty.innerHTML = mode === 'due'
+        ? '<p>今日没有待学的单词 🎉</p>'
+        : '<p>这些单词还没有例句，先在词库里补全例句，或换个模式</p>';
+      return;
+    }
+
+    area.classList.remove('hidden');
+    empty.classList.add('hidden');
+    sentenceSession.start(cards);
+  } catch {
+    document.getElementById('sentence-empty').classList.remove('hidden');
+    document.getElementById('sentence-empty').innerHTML = '<p>无法加载单词</p>';
+  }
+}
+
+async function updateSentenceDueCount() {
+  const el = document.getElementById('sentence-due-count');
+  if (!el) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' });
+    if (resp.ok) {
+      // this tab learns vocab only, so gate on vocab workload (total also folds in grammarDue)
+      const vocabDue = resp.reviews + resp.news;
+      el.textContent = vocabDue > 0
+        ? `今日待学 ${vocabDue} 个`
         : '今日任务已完成 ✓';
     }
   } catch {}

@@ -17,6 +17,7 @@
     <button class="tab active" data-tab="today">今日</button>
     <button class="tab" data-tab="library">单词库</button>
     <button class="tab" data-tab="flashcard">闪卡练习</button>
+    <button class="tab" data-tab="sentence">句子记词</button>
     <button class="tab" data-tab="quiz">测验</button>
     <button class="tab" data-tab="pronounce">发音</button>
     <button class="tab" data-tab="reading">阅读</button>
@@ -304,6 +305,49 @@
         <div class="grammar-library-title">🔁 语法错题重刷 <span id="grammar-mistakes-count"></span></div>
         <div class="grammar-mistakes-hint">答对即从错题本移除；重刷不计入复习进度，到期队列才是计划通道。</div>
         <div id="grammar-mistakes-list"></div>
+      </div>
+    </section>
+
+    <!-- 句子记词 Tab -->
+    <section id="tab-sentence" class="tab-panel">
+      <div class="flashcard-controls">
+        <select id="sentence-mode">
+          <option value="due">今日待学</option>
+          <option value="shuffle">乱序</option>
+          <option value="recent">最近添加</option>
+          <option value="high-freq">高频词优先</option>
+        </select>
+        <select id="sentence-tag">
+          <option value="">全部标签</option>
+        </select>
+        <button id="btn-start-sentence" class="btn-primary btn-sm">开始</button>
+      </div>
+      <div id="sentence-due-count" class="due-count"></div>
+
+      <div id="sentence-area" class="flashcard-area hidden">
+        <div class="flashcard-progress">
+          <span id="sen-current">0</span> / <span id="sen-total">0</span>
+        </div>
+        <div class="sentence-card">
+          <div class="sentence-en" id="sen-sentence"></div>
+          <button id="btn-sen-speak" class="btn-card-speak" title="朗读句子">🔊</button>
+          <div class="sentence-zh" id="sen-sentence-zh"></div>
+          <div class="sentence-word-row">
+            <span class="sentence-word" id="sen-word"></span>
+            <span class="sentence-phonetic" id="sen-phonetic"></span>
+            <span class="sentence-pos" id="sen-pos"></span>
+            <span class="sentence-trans" id="sen-translation"></span>
+          </div>
+        </div>
+        <div id="sentence-buttons" class="review-buttons">
+          <button class="btn-grade btn-again" data-grade="again">没记住</button>
+          <button class="btn-grade btn-easy" data-grade="good">记住了</button>
+        </div>
+        <div class="card-hint">空格 / 2 = 记住了 · 1 = 没记住 · P 朗读句子</div>
+      </div>
+
+      <div id="sentence-empty" class="empty-state hidden">
+        <p>没有可学的单词</p>
       </div>
     </section>
   </main>
