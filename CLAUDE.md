@@ -50,8 +50,10 @@ enrich queue, see below), `ENRICH_ONE` (re-generate one word's AI data from the 
 directly → words+phrases / sentence translation / grammar points; each chunks the passage via
 `splitPassage`), `GENERATE_GRAMMAR` (optional `words` param — article study passes the
 passage's vocab, else samples the library), `TTS`, `JUDGE_SENTENCE`,
-`GET_DAILY_STATS` (today's review count, `todayNew`, streak),
-`GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload),
+`GET_DAILY_STATS` (today's review count, `todayNew`, `todayGrammar`, `todaySentence`, streak),
+`GET_DUE_COUNTS` (due reviews + remaining new-word quota — the badge/session workload; also
+returns `newAvailable`/`todayNew`/`configuredNewLimit` so the full-page coach can safely adapt
+inside, but never exceed, the user's configured quota; includes `sentenceDue`),
 `GET_REVIEW_HISTORY` (per-day `{r, n, c}` map — reviews / new / mature-correct — for the
 heatmap and retention metric),
 `GET_TRANSLATE_HISTORY` / `CLEAR_TRANSLATE_HISTORY` (recently looked-up words, `storage.local`
@@ -68,7 +70,13 @@ takes the full point object, merges into its pool via `capExercisePool`, PATCHes
 PATCH; bumps `dailyStats.count`/`grammarCount` — never `newCount`/`reviewHistory`, whose
 new-word-quota and retention semantics are strictly vocab; re-kicks `grammarGenTick` when the
 pool runs low), `GENERATE_GRAMMAR_LESSON` (full lesson — explanation + bilingual examples +
-starter exercises — for an uncollected syllabus point; client previews then saves).
+starter exercises — for an uncollected syllabus point; client previews then saves), and the
+first-class sentence library:
+`SAVE_SENTENCES` (batch save/dedup and create both initial skill schedules),
+`GET_SENTENCE_SKILLS` (one row per sentence × skill, optionally due-filtered),
+`UPDATE_SENTENCE_REVIEW` (scheduled reconstruction/dictation write-back + daily count),
+`UPDATE_SENTENCE_SKILL` (non-review production latch after a delayed check), and
+`DELETE_SENTENCE` (sentence plus both skill rows).
 Responses are `{ ok, data?/error? }`. Long tasks broadcast `IMPORT_PROGRESS` /
 `ENRICH_PROGRESS` / `ANALYZE_PROGRESS` back.
 
@@ -124,6 +132,17 @@ effects; the due queue is the scheduled channel). **每日造句挑战** (今日
 serves its compose exercise; a pass grades `good` with `produced:true` via
 `UPDATE_GRAMMAR_REVIEW`; failed tries can retry without penalty.
 
+**First-class sentences**: `sentences` stores each English sentence/translation once, while
+`sentence_skills` stores independent `reconstruct` and `dictation` SM-2 rows. Apply
+`scripts/migrate-add-sentences.sql` before deploying the matching Worker. 阅读逐句翻译 has
+per-row/全部收藏 controls and an expandable 句子库 with both mastery badges and delete.
+`GET_DUE_COUNTS.sentenceDue` feeds the badge/dashboard, and the daily coach interleaves due
+sentence skills with vocab and grammar. Reconstruction prompts from Chinese; dictation plays
+the whole English sentence. Both require typed output, use normalized similarity ≥0.85,
+support progressive first-letter hints, and schedule independently. A newly passed skill gets
+an in-session delayed check; passing that check never advances SRS twice, but can latch
+`produced/mastery` through `UPDATE_SENTENCE_SKILL`.
+
 The library list (`renderWordList` in `lib/ui-shared.js`) is paginated (50/page,
 `limit`+`offset`, 加载更多 button) and opens a detail+edit modal on row click
 (`openWordDetail`): view full fields, an AI 补全 button (`ENRICH_ONE`), edit
@@ -140,12 +159,27 @@ Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS)
   已复习 / 新词进度), last-7-days heat strip, and a one-click **今日学习教练**. The coach
   builds one ordered plan from the due vocab session plus due grammar points, keeps the SRS
   order, and inserts a grammar point after every four vocab items. `lib/daily-plan.js` chooses
-  the modality from card state: new words use sentence context when available, mature but
-  unproduced cards alternate active spelling/pronunciation, leeches use spelling, and the rest
-  use flashcard recall. Coach writes await `UPDATE_REVIEW` / `UPDATE_GRAMMAR_REVIEW` before
-  advancing, expose retry on sync failure, requeue forgotten vocab later in the same plan, and
-  preserve progress while the user visits another practice tab. The old per-mode quick starts
-  remain under 自由选择练习.
+  the modality from card state. New items now use an **active-recall learning loop**: with a
+  sentence, the learner predicts meaning from context, sees one compact encode view, then types
+  the hidden word/whole phrase; without a sentence, retrieval starts from the Chinese cue.
+  Hints progressively reveal letter shapes, lower a correct grade to `hard`, and do not count as
+  independent recall. Every correctly learned new item gets an unscheduled delayed recall after
+  several intervening tasks; passing that check does NOT advance SRS a second time, while failure
+  resets the real schedule and requeues another attempt. Multi-word phrases are detected from
+  text/POS and clozed as one chunk. Mature but unproduced cards alternate active spelling/
+  pronunciation, leeches use spelling, and the rest use flashcard recall. Coach writes await
+  `UPDATE_REVIEW` / `UPDATE_GRAMMAR_REVIEW` before advancing, expose retry on sync failure,
+  requeue forgotten vocab later in the same plan, and preserve progress while the user visits
+  another practice tab. Active-recall response time, hint count, and independent success are
+  kept locally in `dailyLearningTelemetry` (last 500 events); the completion card reports
+  independent recall rather than only raw review count. The full-page coach alone calls
+  `fetchDueSession({adaptive:true})`: `lib/adaptive-plan.js` reduces the remaining new-item
+  allowance when mature-card retention is below 85%, today's review backlog reaches the user's
+  `dailyReviewLimit`, or the next seven days (vocab + sentence skills) are already crowded. It
+  never raises the configured limit. Candidate new items are ranked by captured context/examples, phrase value, frequency,
+  user tags, and an age bonus so old cards are not starved. The decision and reason appear above
+  the task card. Popup/free-practice due sessions keep the explicit configured quota and original
+  oldest-first order. The old per-mode quick starts remain under 自由选择练习.
 - **阅读 (article close-reading)**: paste an article → 「开始精读」runs three AI passes in
   sequence (each fills its block when ready): ① `ANALYZE_ARTICLE` — the AI reads the passage
   directly (no client tokenizing) and returns `[{term,kind:'word'|'phrase',translation,pos,

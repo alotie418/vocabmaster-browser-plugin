@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  dailyModeForWord, buildDailyPlan, summarizeDailyPlan, estimateDailyMinutes
+  isPhrase, clozeLearningSentence, recallHint,
+  dailyModeForWord, buildDailyPlan, buildReinforcementTask,
+  summarizeDailyPlan, estimateDailyMinutes
 } from '../lib/daily-plan.js';
 
 test('chooses a learning modality from the card state', () => {
@@ -16,8 +18,23 @@ test('chooses a learning modality from the card state', () => {
 
   assert.deepEqual(
     words.map(dailyModeForWord),
-    ['sentence', 'flash', 'spell', 'pronounce', 'spell', 'flash']
+    ['sentence', 'recall', 'spell', 'pronounce', 'spell', 'flash']
   );
+});
+
+test('treats phrases as one learning unit and blanks the complete chunk', () => {
+  const phrase = {
+    word: 'take into account',
+    pos: 'phrase',
+    examples: [{ en: 'We must take into account the cost.', zh: '我们必须考虑成本。' }]
+  };
+  assert.equal(isPhrase(phrase), true);
+  assert.equal(
+    clozeLearningSentence(phrase),
+    'We must _____ _____ _____ the cost.'
+  );
+  assert.equal(recallHint(phrase.word), 't___ i___ a______');
+  assert.equal(recallHint(phrase.word, 2), 't__e i__o a_____t');
 });
 
 test('keeps vocab order and inserts grammar after each four vocab items', () => {
@@ -53,11 +70,52 @@ test('summarizes tasks and returns a bounded time estimate', () => {
   assert.deepEqual(summarizeDailyPlan(tasks), {
     flash: 1,
     sentence: 1,
+    recall: 0,
     spell: 1,
     pronounce: 1,
     grammar: 1,
+    'sentence-reconstruct': 0,
+    'sentence-dictation': 0,
     total: 5
   });
   assert.equal(estimateDailyMinutes([]), 0);
   assert.equal(estimateDailyMinutes(tasks), 4);
+});
+
+test('builds an unscheduled delayed recall for a newly learned item', () => {
+  const word = { id: 'w1', word: 'figure out' };
+  const task = { kind: 'vocab', mode: 'sentence', word };
+  const reinforcement = buildReinforcementTask(task);
+
+  assert.deepEqual(reinforcement, {
+    kind: 'vocab',
+    mode: 'recall',
+    word,
+    attempts: 0,
+    hints: 0,
+    isNew: false,
+    reinforcement: true,
+    stage: 'recall',
+    sourceMode: 'sentence'
+  });
+});
+
+test('keeps sentence skills independent and alternates them with grammar', () => {
+  const words = Array.from({ length: 4 }, (_, i) => ({
+    id: `w${i}`,
+    word: `word${i}`,
+    last_reviewed: '2026-01-01',
+    produced: 1
+  }));
+  const sentences = [
+    { id: 's1', text: 'Practice makes progress.', skill: 'reconstruct' },
+    { id: 's1', text: 'Practice makes progress.', skill: 'dictation' }
+  ];
+  const grammar = [{ id: 'g1', point: '现在完成时' }];
+  const plan = buildDailyPlan(words, grammar, sentences);
+
+  assert.equal(plan[4].mode, 'sentence-reconstruct');
+  assert.equal(plan[5].mode, 'grammar');
+  assert.equal(plan[6].mode, 'sentence-dictation');
+  assert.notEqual(plan[4].sentence.skill, plan[6].sentence.skill);
 });

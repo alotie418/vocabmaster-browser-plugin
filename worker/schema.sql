@@ -63,3 +63,35 @@ CREATE TABLE IF NOT EXISTS grammar_points (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_grammar_user_point ON grammar_points(user_id, point COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_grammar_due ON grammar_points(user_id, due_date);
+
+-- First-class sentence library. Content is stored once; each practice skill
+-- has its own schedule so understanding/reconstruction and listening/dictation
+-- can become strong at different rates.
+CREATE TABLE IF NOT EXISTS sentences (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  translation TEXT,
+  source TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sentences_user_text
+  ON sentences(user_id, text COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS sentence_skills (
+  sentence_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  skill TEXT NOT NULL,            -- 'reconstruct' | 'dictation'
+  due_date TEXT NOT NULL,
+  "interval" INTEGER DEFAULT 0,
+  ease REAL DEFAULT 2.5,
+  reps INTEGER DEFAULT 0,
+  lapses INTEGER DEFAULT 0,
+  last_reviewed TEXT,
+  produced INTEGER DEFAULT 0,
+  mastery INTEGER DEFAULT 0,
+  PRIMARY KEY (sentence_id, skill),
+  FOREIGN KEY (sentence_id) REFERENCES sentences(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sentence_skills_due
+  ON sentence_skills(user_id, due_date);

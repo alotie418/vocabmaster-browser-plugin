@@ -11,7 +11,8 @@ import {
   dbUpdateMastery, dbDeleteWord, dbBatchSave, dbBulkWords,
   dbDeleteAllWords, dbGetIncompleteWords, dbCheckConnection,
   dbWordExists,
-  dbSaveGrammarPoints, dbGetGrammarPoints, dbUpdateGrammarPoint, dbDeleteGrammarPoint
+  dbSaveGrammarPoints, dbGetGrammarPoints, dbUpdateGrammarPoint, dbDeleteGrammarPoint,
+  dbSaveSentences, dbGetSentenceSkills, dbUpdateSentenceSkill, dbDeleteSentence
 } from '../lib/api.js';
 import { capExercisePool, freshCount } from '../lib/grammar-pool.js';
 
@@ -201,6 +202,64 @@ async function handleMessage(message) {
       return { ok: true };
     }
 
+    case 'SAVE_SENTENCES': {
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先配置 Worker API 和用户名' };
+      }
+      const result = await dbSaveSentences(message.sentences || [], config);
+      updateBadge();
+      return { ok: true, ...result };
+    }
+
+    case 'GET_SENTENCE_SKILLS': {
+      if (!config.apiUrl || !config.apiToken || !config.userName) {
+        return { ok: false, error: '请先配置 Worker API 和用户名' };
+      }
+      const result = await dbGetSentenceSkills(config, message.options || {});
+      return { ok: true, data: result.data, total: result.total };
+    }
+
+    case 'UPDATE_SENTENCE_REVIEW': {
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      if (!['reconstruct', 'dictation'].includes(message.skill)) {
+        return { ok: false, error: '未知的句子练习类型' };
+      }
+      await dbUpdateSentenceSkill(message.id, message.skill, message.fields || {}, config);
+      await recordReview('sentence', false, message.correct !== false);
+      updateBadge();
+      return { ok: true };
+    }
+
+    case 'UPDATE_SENTENCE_SKILL': {
+      // Non-review patch used to latch an independently passed delayed check
+      // without advancing the skill's long-term interval or daily counters.
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      if (!['reconstruct', 'dictation'].includes(message.skill)) {
+        return { ok: false, error: '未知的句子练习类型' };
+      }
+      const fields = {};
+      for (const key of ['produced', 'mastery']) {
+        if (key in (message.fields || {})) fields[key] = message.fields[key];
+      }
+      if (Object.keys(fields).length) {
+        await dbUpdateSentenceSkill(message.id, message.skill, fields, config);
+      }
+      return { ok: true };
+    }
+
+    case 'DELETE_SENTENCE': {
+      if (!config.apiUrl || !config.apiToken) {
+        return { ok: false, error: '未配置 Worker API' };
+      }
+      await dbDeleteSentence(message.id, config);
+      updateBadge();
+      return { ok: true };
+    }
+
     case 'UPDATE_WORD': {
       // User edit of word fields. Not a review — must NOT touch dailyStats/badge.
       // Whitelist to editable fields so an edit can never rewrite SRS scheduling.
@@ -221,10 +280,11 @@ async function handleMessage(message) {
       const todayCount = dailyStats.day === today ? (dailyStats.count || 0) : 0;
       const todayNew = dailyStats.day === today ? (dailyStats.newCount || 0) : 0;
       const todayGrammar = dailyStats.day === today ? (dailyStats.grammarCount || 0) : 0;
+      const todaySentence = dailyStats.day === today ? (dailyStats.sentenceCount || 0) : 0;
       let streak = dailyStats.streak || 0;
       // streak is broken if the last active day was neither today nor yesterday
       if (dailyStats.day && dailyStats.day !== today && dailyStats.day !== yesterday(today)) streak = 0;
-      return { ok: true, todayCount, todayNew, todayGrammar, streak };
+      return { ok: true, todayCount, todayNew, todayGrammar, todaySentence, streak };
     }
 
     case 'GET_DUE_COUNTS': {
@@ -633,9 +693,9 @@ function yesterday(dateStr) {
 
 // Bump today's review count and roll the streak on the first review of a new day.
 // Serialized so concurrent reviews can't clobber each other's read-modify-write.
-// kind: 'vocab' | 'grammar' — grammar reviews count toward 打卡 (count/streak)
-// but NEVER touch newCount or reviewHistory, whose semantics (new-word quota,
-// retention = c/(r−n)) are strictly vocab.
+// kind: 'vocab' | 'grammar' | 'sentence' — grammar/sentence reviews count
+// toward 打卡 (count/streak) but NEVER touch newCount or reviewHistory, whose
+// semantics (new-word quota, retention = c/(r−n)) are strictly vocab.
 let reviewLock = Promise.resolve();
 function recordReview(kind, isNew, correct) {
   const run = () => doRecordReview(kind, isNew, correct);
@@ -649,16 +709,20 @@ async function doRecordReview(kind, isNew, correct) {
   let count = dailyStats.count || 0;
   let newCount = dailyStats.newCount || 0;
   let grammarCount = dailyStats.grammarCount || 0;
+  let sentenceCount = dailyStats.sentenceCount || 0;
   let streak = dailyStats.streak || 0;
   if (dailyStats.day !== today) {
     streak = dailyStats.day === yesterday(today) ? streak + 1 : 1;
     count = 0;
     newCount = 0;
     grammarCount = 0;
+    sentenceCount = 0;
   }
   count += 1;
   if (kind === 'grammar') {
     grammarCount += 1;
+  } else if (kind === 'sentence') {
+    sentenceCount += 1;
   } else {
     if (isNew) newCount += 1;
 
@@ -677,7 +741,7 @@ async function doRecordReview(kind, isNew, correct) {
   }
 
   await chrome.storage.local.set({
-    dailyStats: { day: today, count, newCount, grammarCount, streak },
+    dailyStats: { day: today, count, newCount, grammarCount, sentenceCount, streak },
     reviewHistory
   });
 }
@@ -687,19 +751,33 @@ async function doRecordReview(kind, isNew, correct) {
 // new words no longer clog the due queue — they enter at dailyNewLimit per day.
 async function getDueCounts(config) {
   const now = new Date().toISOString();
-  const [rev, neu, gram] = await Promise.all([
+  const [rev, neu, gram, sentences] = await Promise.all([
     dbGetWords(config, { state: 'review', due: now, limit: 1 }),
     dbGetWords(config, { state: 'new', limit: 1 }),
     // tolerate a Worker without /grammar yet: degrade to vocab-only counts
-    dbGetGrammarPoints(config, { due: now, limit: 1, slim: true }).catch(() => ({ total: 0 }))
+    dbGetGrammarPoints(config, { due: now, limit: 1, slim: true }).catch(() => ({ total: 0 })),
+    // sentence tables require an explicit migration; old Workers stay usable
+    dbGetSentenceSkills(config, { due: now, limit: 1 }).catch(() => ({ total: 0 }))
   ]);
   const { dailyStats = {} } = await chrome.storage.local.get('dailyStats');
   const todayNew = dailyStats.day === localDate() ? (dailyStats.newCount || 0) : 0;
   const limit = parseInt(config.dailyNewLimit);
-  const quota = Number.isFinite(limit) && limit > 0 ? Math.max(0, limit - todayNew) : neu.total;
+  const hasConfiguredLimit = Number.isFinite(limit) && limit > 0;
+  const configuredNewLimit = hasConfiguredLimit ? limit : null;
+  const quota = hasConfiguredLimit ? Math.max(0, limit - todayNew) : neu.total;
   const news = Math.min(neu.total, quota);
   const grammarDue = gram.total || 0;
-  return { reviews: rev.total, news, grammarDue, total: rev.total + news + grammarDue };
+  const sentenceDue = sentences.total || 0;
+  return {
+    reviews: rev.total,
+    news,
+    newAvailable: neu.total,
+    todayNew,
+    configuredNewLimit,
+    grammarDue,
+    sentenceDue,
+    total: rev.total + news + grammarDue + sentenceDue
+  };
 }
 
 // Once a day, at/after the chosen hour, notify if words are due and not yet reviewed today.
