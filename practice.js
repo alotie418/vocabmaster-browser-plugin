@@ -1,5 +1,5 @@
 import {
-  escapeHtml, renderWordList, refreshTagOptions,
+  escapeHtml, highlightWord, renderWordList, refreshTagOptions,
   applyFlashcardMode, createFlashcardSession, createSentenceSession, fetchDueSession, celebrate,
   createGrammarSession, renderGrammarCardHtml, bindGrammarCard, createGrammarCapture,
   fetchDueGrammarSession
@@ -10,6 +10,9 @@ import { computeNextReview, masteryFor } from './lib/srs.js';
 import { buildChoiceQuestion, buildClozeQuestion, checkSpelling, quizzable } from './lib/quiz.js';
 import { bestScore, similarity } from './lib/pronunciation.js';
 import { getConfig } from './lib/storage.js';
+import {
+  buildDailyPlan, summarizeDailyPlan, estimateDailyMinutes
+} from './lib/daily-plan.js';
 
 // ============================================================
 // Tab Switching
@@ -22,7 +25,11 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
 
     stopPronRec(); // leaving a tab shouldn't leave the mic listening
-    if (tab.dataset.tab === 'today') renderToday();
+    stopDailyPronRec();
+    if (tab.dataset.tab === 'today') {
+      if (dailyCoach.active) renderDailyCoach();
+      else renderToday();
+    }
     if (tab.dataset.tab === 'library') { loadWordLibrary(); ensureTagOptions(); }
     if (tab.dataset.tab === 'flashcard') { updateDueCount(); ensureTagOptions(); }
     if (tab.dataset.tab === 'sentence') { updateSentenceDueCount(); ensureTagOptions(); }
@@ -79,6 +86,20 @@ function persistReview(word, grade, produced = false) {
 // ============================================================
 // 今日 (dashboard home)
 // ============================================================
+const dailyCoach = {
+  active: false,
+  finished: false,
+  tasks: [],
+  index: 0,
+  startedAt: 0,
+  reviewed: 0,
+  correct: 0,
+  planSummary: null,
+  busy: false
+};
+const dailyGrammarSession = { reset() {}, record() {} };
+let dailyPronRec = null;
+
 async function renderToday() {
   const el = document.getElementById('today-area');
   el.innerHTML = '<div class="loading">加载中</div>';
@@ -108,6 +129,10 @@ async function renderToday() {
 
     const vocabTotal = counts.reviews + counts.news; // the flashcard session's workload
     const grammarDue = counts.grammarDue || 0;
+    const taskTotal = vocabTotal + grammarDue;
+    const estimatedMinutes = taskTotal
+      ? Math.max(1, Math.ceil((vocabTotal * 30 + grammarDue * 60) / 60))
+      : 0;
     el.innerHTML = `
       <div class="today-greeting">${s.streak > 0 ? `🔥 已连续打卡 ${s.streak} 天` : '👋 开始今天的学习吧'}</div>
       <div class="stats-grid cols-5">
@@ -117,16 +142,34 @@ async function renderToday() {
         <div class="stat-tile"><div class="stat-num">${s.todayCount || 0}</div><div class="stat-label">今日已复习</div></div>
         <div class="stat-tile"><div class="stat-num">${newLabel}</div><div class="stat-label">新词进度</div></div>
       </div>
-      <div class="today-actions">
-        <button id="btn-today-review" class="btn-primary">📖 开始复习${vocabTotal ? `（${vocabTotal}）` : ''}</button>
-        <button id="btn-today-sentence" class="btn-secondary">📚 句子记词</button>
-        ${grammarDue > 0 ? `<button id="btn-today-grammar" class="btn-secondary">📝 语法复习（${grammarDue}）</button>` : ''}
-        <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
-        <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
+      <div class="daily-coach-hero">
+        <div>
+          <div class="daily-coach-kicker">今日学习计划</div>
+          <div class="daily-coach-title">${taskTotal
+            ? `${taskTotal} 项 · 约 ${estimatedMinutes} 分钟`
+            : '今天的计划已经完成'}</div>
+          <div class="daily-coach-desc">${taskTotal
+            ? '系统会根据记忆状态自动安排句子、闪卡、主动拼写和语法练习。'
+            : '可以继续自由练习，或者明天再回来。'}</div>
+        </div>
+        <button id="btn-today-coach" class="btn-primary"${taskTotal ? '' : ' disabled'}>
+          ${taskTotal ? '开始今天的学习 →' : '今日已完成 ✓'}
+        </button>
       </div>
+      <details class="today-free-practice">
+        <summary>自由选择练习</summary>
+        <div class="today-actions">
+          <button id="btn-today-review" class="btn-secondary">📖 闪卡${vocabTotal ? `（${vocabTotal}）` : ''}</button>
+          <button id="btn-today-sentence" class="btn-secondary">📚 句子记词</button>
+          ${grammarDue > 0 ? `<button id="btn-today-grammar" class="btn-secondary">📝 语法复习（${grammarDue}）</button>` : ''}
+          <button id="btn-today-quiz" class="btn-secondary">✏️ 测验</button>
+          <button id="btn-today-pron" class="btn-secondary">🎤 发音练习</button>
+        </div>
+      </details>
       <div class="today-week"><span class="today-week-label">近 7 天</span>${days.join('')}</div>
       <div id="compose-challenge"></div>`;
 
+    document.getElementById('btn-today-coach').addEventListener('click', startDailyCoach);
     document.getElementById('btn-today-review').addEventListener('click', () => {
       document.querySelector('.tab[data-tab="flashcard"]').click();
       document.getElementById('flashcard-mode').value = 'due';
@@ -151,6 +194,505 @@ async function renderToday() {
   } catch (e) {
     el.innerHTML = `<div class="empty-state">${escapeHtml(e.message)}</div>`;
   }
+}
+
+async function startDailyCoach() {
+  const btn = document.getElementById('btn-today-coach');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在生成计划…';
+  }
+  try {
+    const [vocab, grammar] = await Promise.all([
+      fetchDueSession(),
+      fetchDueGrammarSession().catch(() => ({ points: [] }))
+    ]);
+    const tasks = buildDailyPlan(vocab.cards, grammar.points);
+    if (tasks.length === 0) {
+      await renderToday();
+      return;
+    }
+    Object.assign(dailyCoach, {
+      active: true,
+      finished: false,
+      tasks,
+      index: 0,
+      startedAt: Date.now(),
+      reviewed: 0,
+      correct: 0,
+      planSummary: summarizeDailyPlan(tasks),
+      busy: false
+    });
+    renderDailyCoach();
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '重新生成今日计划';
+    }
+    const old = document.getElementById('daily-plan-error');
+    old?.remove();
+    btn?.insertAdjacentHTML(
+      'afterend',
+      `<div id="daily-plan-error" class="daily-sync-error">生成失败：${escapeHtml(e.message)}</div>`
+    );
+  }
+}
+
+function dailyModeLabel(mode) {
+  return {
+    flash: '闪卡回忆',
+    sentence: '句子记词',
+    spell: '主动拼写',
+    pronounce: '发音输出',
+    grammar: '语法复习'
+  }[mode] || '学习任务';
+}
+
+function renderDailyCoach() {
+  if (!dailyCoach.active) return;
+  if (dailyCoach.finished) {
+    renderDailyCoachSummary();
+    return;
+  }
+  const task = dailyCoach.tasks[dailyCoach.index];
+  if (!task) {
+    finishDailyCoach();
+    return;
+  }
+
+  const el = document.getElementById('today-area');
+  const total = dailyCoach.tasks.length;
+  const progress = Math.round(dailyCoach.index / total * 100);
+  const remainingMinutes = estimateDailyMinutes(dailyCoach.tasks.slice(dailyCoach.index));
+  const summary = dailyCoach.planSummary || summarizeDailyPlan(dailyCoach.tasks);
+  el.innerHTML = `
+    <div class="daily-coach-shell">
+      <div class="daily-coach-head">
+        <div>
+          <div class="daily-coach-kicker">今日学习教练</div>
+          <div class="daily-coach-progress-label">
+            第 ${dailyCoach.index + 1} / ${total} 项 · ${dailyModeLabel(task.mode)}
+            <span>约剩 ${remainingMinutes} 分钟</span>
+          </div>
+        </div>
+        <button id="btn-exit-daily-coach" class="btn-secondary btn-sm">退出计划</button>
+      </div>
+      <div class="daily-progress-track"><i style="width:${progress}%"></i></div>
+      <div class="daily-plan-chips">
+        ${summary.sentence ? `<span>📚 句子 ${summary.sentence}</span>` : ''}
+        ${summary.flash ? `<span>🧠 闪卡 ${summary.flash}</span>` : ''}
+        ${summary.spell ? `<span>⌨️ 拼写 ${summary.spell}</span>` : ''}
+        ${summary.pronounce ? `<span>🎤 发音 ${summary.pronounce}</span>` : ''}
+        ${summary.grammar ? `<span>📝 语法 ${summary.grammar}</span>` : ''}
+      </div>
+      <div id="daily-task-mount" class="daily-task-mount"></div>
+      <div id="daily-sync-status" class="daily-sync-status" aria-live="polite"></div>
+    </div>`;
+  document.getElementById('btn-exit-daily-coach').addEventListener('click', exitDailyCoach);
+
+  const mount = document.getElementById('daily-task-mount');
+  if (task.completed) {
+    dailyCoach.busy = true;
+    showDailyTaskResult(task.resultHtml || '<div class="daily-answer good">✓ 进度已保存</div>');
+    setDailySyncStatus('已同步', 'saved');
+    return;
+  }
+  if (task.kind === 'grammar') renderDailyGrammarTask(task, mount);
+  else if (task.mode === 'sentence') renderDailySentenceTask(task, mount);
+  else if (task.mode === 'spell') renderDailySpellTask(task, mount);
+  else if (task.mode === 'pronounce') renderDailyPronounceTask(task, mount);
+  else renderDailyFlashTask(task, mount);
+}
+
+function renderDailySentenceTask(task, mount) {
+  const word = task.word;
+  const ex = Array.isArray(word.examples) ? word.examples.find(e => e && e.en) : null;
+  const sentence = ex?.en || word.context || '';
+  const zh = ex?.zh || '';
+  mount.innerHTML = `
+    <div class="daily-task-card daily-sentence-task">
+      <div class="daily-task-eyebrow">先在语境中认识这个词</div>
+      <div class="daily-sentence-en">${highlightWord(sentence, word.word)}</div>
+      ${zh ? `<div class="daily-sentence-zh">${escapeHtml(zh)}</div>` : ''}
+      <div class="daily-word-line">
+        <button class="daily-speak" title="朗读单词">🔊</button>
+        <strong>${escapeHtml(word.word)}</strong>
+        <span>${escapeHtml(word.phonetic || '')}</span>
+      </div>
+      <div class="daily-translation">${escapeHtml(word.translation || '')}</div>
+      <div class="daily-grade-row">
+        <button class="btn-grade btn-again" data-grade="again">还没记住</button>
+        <button class="btn-grade btn-good" data-grade="good">记住了</button>
+      </div>
+    </div>`;
+  mount.querySelector('.daily-speak').addEventListener('click', () => speak(word.word));
+  mount.querySelectorAll('[data-grade]').forEach(btn => {
+    btn.addEventListener('click', () => gradeDailyVocab(task, btn.dataset.grade, false));
+  });
+  speak(word.word);
+}
+
+function renderDailyFlashTask(task, mount) {
+  const word = task.word;
+  mount.innerHTML = `
+    <div class="daily-task-card daily-flash-task">
+      <div class="daily-task-eyebrow">先回忆含义，再查看答案</div>
+      <div class="daily-flash-word">${escapeHtml(word.word)}</div>
+      <div class="daily-flash-phon">${escapeHtml(word.phonetic || '')}</div>
+      <button class="daily-speak btn-secondary btn-sm">🔊 发音</button>
+      <button id="btn-daily-reveal" class="btn-primary daily-reveal">显示答案</button>
+      <div id="daily-flash-answer" class="daily-flash-answer hidden">
+        <div class="daily-translation">${escapeHtml(word.translation || '')}</div>
+        ${word.meaning_en ? `<div class="daily-meaning">${escapeHtml(word.meaning_en)}</div>` : ''}
+        <div class="daily-grade-row">
+          <button class="btn-grade btn-again" data-grade="again">忘了</button>
+          <button class="btn-grade btn-hard" data-grade="hard">困难</button>
+          <button class="btn-grade btn-good" data-grade="good">记得</button>
+          <button class="btn-grade btn-easy" data-grade="easy">很熟</button>
+        </div>
+      </div>
+    </div>`;
+  mount.querySelector('.daily-speak').addEventListener('click', () => speak(word.word));
+  mount.querySelector('#btn-daily-reveal').addEventListener('click', (e) => {
+    e.currentTarget.classList.add('hidden');
+    mount.querySelector('#daily-flash-answer').classList.remove('hidden');
+  });
+  mount.querySelectorAll('[data-grade]').forEach(btn => {
+    btn.addEventListener('click', () => gradeDailyVocab(task, btn.dataset.grade, false));
+  });
+}
+
+function renderDailySpellTask(task, mount) {
+  const word = task.word;
+  mount.innerHTML = `
+    <div class="daily-task-card daily-spell-task">
+      <div class="daily-task-eyebrow">${(word.lapses || 0) >= 4 ? '顽固词强化：听音后主动拼写' : '完成一次主动输出，向“已掌握”迈进'}</div>
+      <button id="btn-daily-spell-play" class="daily-listen-btn">🔊 播放发音</button>
+      <div class="daily-spell-hint">${escapeHtml(word.translation || '')}</div>
+      <div class="daily-spell-row">
+        <input id="daily-spell-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入听到的单词">
+        <button id="btn-daily-spell-submit" class="btn-primary">提交</button>
+      </div>
+    </div>`;
+  const play = () => speak(word.word);
+  document.getElementById('btn-daily-spell-play').addEventListener('click', play);
+  document.getElementById('btn-daily-spell-submit').addEventListener('click', () => submitDailySpelling(task));
+  document.getElementById('daily-spell-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitDailySpelling(task);
+  });
+  play();
+  document.getElementById('daily-spell-input').focus();
+}
+
+function submitDailySpelling(task) {
+  if (dailyCoach.busy) return;
+  const input = document.getElementById('daily-spell-input');
+  const answer = input?.value.trim();
+  if (!answer) return;
+  const correct = checkSpelling(answer, task.word);
+  input.disabled = true;
+  const feedback = correct
+    ? `<div class="daily-answer good">✓ 正确：${escapeHtml(task.word.word)}</div>`
+    : `<div class="daily-answer bad">✗ 正确答案：<strong>${escapeHtml(task.word.word)}</strong></div>`;
+  gradeDailyVocab(task, correct ? 'good' : 'again', correct, feedback);
+}
+
+function renderDailyPronounceTask(task, mount) {
+  const word = task.word;
+  stopDailyPronRec();
+  mount.innerHTML = `
+    <div class="daily-task-card daily-pronounce-task">
+      <div class="daily-task-eyebrow">朗读这个词，完成一次主动输出</div>
+      <div class="daily-flash-word">${escapeHtml(word.word)}</div>
+      <div class="daily-flash-phon">${escapeHtml(word.phonetic || '')}</div>
+      <button id="btn-daily-pron-play" class="daily-listen-btn">🔊 听标准发音</button>
+      <div class="daily-pron-actions">
+        ${SpeechRec ? '<button id="btn-daily-pron-record" class="btn-primary">🎤 开始朗读</button>' : ''}
+        <button id="btn-daily-pron-yes" class="btn-secondary">我读对了</button>
+        <button id="btn-daily-pron-no" class="btn-secondary">还不会</button>
+      </div>
+      <div id="daily-pron-feedback" class="daily-pron-feedback" aria-live="polite"></div>
+    </div>`;
+  document.getElementById('btn-daily-pron-play').addEventListener('click', () => speak(word.word));
+  document.getElementById('btn-daily-pron-yes').addEventListener('click', () => {
+    gradeDailyVocab(task, 'good', true, '<div class="daily-answer good">✓ 已记录本次发音输出</div>');
+  });
+  document.getElementById('btn-daily-pron-no').addEventListener('click', () => {
+    gradeDailyVocab(task, 'again', false, '<div class="daily-answer bad">已记下，稍后会再练一次。</div>');
+  });
+  document.getElementById('btn-daily-pron-record')
+    ?.addEventListener('click', () => recordDailyPronunciation(task));
+  speak(word.word);
+}
+
+function recordDailyPronunciation(task) {
+  if (!SpeechRec || dailyCoach.busy) return;
+  stopDailyPronRec();
+  const btn = document.getElementById('btn-daily-pron-record');
+  const feedback = document.getElementById('daily-pron-feedback');
+  const rec = new SpeechRec();
+  dailyPronRec = rec;
+  rec.lang = 'en-US';
+  rec.interimResults = false;
+  rec.maxAlternatives = 3;
+  btn.disabled = true;
+  btn.textContent = '🎤 聆听中…';
+  feedback.textContent = '请清楚地朗读上面的单词';
+  rec.onresult = (e) => {
+    if (dailyPronRec !== rec) return;
+    dailyPronRec = null;
+    const alternatives = [...e.results[0]].map(r => r.transcript);
+    const result = bestScore(alternatives, task.word.word);
+    const pct = Math.round(result.ratio * 100);
+    if (result.pass) {
+      feedback.textContent = `识别为“${result.transcript}”，相似度 ${pct}%`;
+      gradeDailyVocab(
+        task,
+        'good',
+        true,
+        `<div class="daily-answer good">✓ 发音通过（相似度 ${pct}%）</div>`
+      );
+    } else {
+      btn.disabled = false;
+      btn.textContent = '🎤 再试一次';
+      feedback.textContent = `识别为“${result.transcript || '未识别'}”，相似度 ${pct}%。可以重试或自行评分。`;
+    }
+  };
+  rec.onerror = (e) => {
+    if (dailyPronRec !== rec || e.error === 'aborted') return;
+    dailyPronRec = null;
+    btn.disabled = false;
+    btn.textContent = '🎤 重试';
+    feedback.textContent = e.error === 'not-allowed'
+      ? '麦克风权限被拒绝，可以使用下方的自行评分。'
+      : '没有识别成功，可以重试或使用下方的自行评分。';
+  };
+  rec.onend = () => {
+    if (dailyPronRec !== rec) return;
+    dailyPronRec = null;
+    btn.disabled = false;
+    btn.textContent = '🎤 重试';
+    if (!feedback.textContent) feedback.textContent = '没有听到声音，可以重试或自行评分。';
+  };
+  try {
+    rec.start();
+  } catch {
+    dailyPronRec = null;
+    btn.disabled = false;
+    btn.textContent = '🎤 重试';
+  }
+}
+
+function stopDailyPronRec() {
+  if (!dailyPronRec) return;
+  const rec = dailyPronRec;
+  dailyPronRec = null;
+  try { rec.abort(); } catch {}
+}
+
+async function gradeDailyVocab(task, grade, produced, feedbackHtml = '') {
+  if (dailyCoach.busy || task !== dailyCoach.tasks[dailyCoach.index]) return;
+  dailyCoach.busy = true;
+  setDailySyncStatus('正在保存学习进度…', 'saving');
+  document.querySelectorAll('#daily-task-mount button, #daily-task-mount input')
+    .forEach(el => { el.disabled = true; });
+
+  const word = task.word;
+  const wasNew = !word.last_reviewed;
+  const fields = computeNextReview(grade, word, undefined, { produced });
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'UPDATE_REVIEW',
+      id: word.id,
+      fields,
+      isNew: wasNew,
+      correct: grade !== 'again'
+    });
+    if (!resp?.ok) throw new Error(resp?.error || '保存失败');
+    Object.assign(word, fields);
+    dailyCoach.reviewed++;
+    if (grade !== 'again') dailyCoach.correct++;
+    if (grade === 'again') {
+      const retry = { ...task, attempts: (task.attempts || 0) + 1 };
+      dailyCoach.tasks.splice(Math.min(dailyCoach.index + 4, dailyCoach.tasks.length), 0, retry);
+    }
+    task.completed = true;
+    task.resultHtml = feedbackHtml || (grade === 'again'
+      ? '<div class="daily-answer bad">已记下，稍后会再复习一次。</div>'
+      : '<div class="daily-answer good">✓ 学习进度已保存</div>');
+    showDailyTaskResult(task.resultHtml);
+    setDailySyncStatus('已同步', 'saved');
+  } catch (e) {
+    dailyCoach.busy = false;
+    setDailySyncStatus(`保存失败：${e.message}`, 'error');
+    const status = document.getElementById('daily-sync-status');
+    const retry = document.createElement('button');
+    retry.className = 'btn-primary btn-sm';
+    retry.textContent = '重试保存';
+    retry.addEventListener('click', () => gradeDailyVocab(task, grade, produced, feedbackHtml));
+    status?.appendChild(retry);
+  }
+}
+
+function showDailyTaskResult(html) {
+  const mount = document.getElementById('daily-task-mount');
+  if (!mount) return;
+  mount.insertAdjacentHTML(
+    'beforeend',
+    `<div class="daily-result">${html}<button id="btn-daily-next" class="btn-primary">继续 →</button></div>`
+  );
+  document.getElementById('btn-daily-next').addEventListener('click', advanceDailyCoach);
+}
+
+async function renderDailyGrammarTask(task, mount) {
+  const point = task.point;
+  mount.innerHTML = `
+    <div class="daily-task-eyebrow">语法复习 · ${escapeHtml(topicName(point.topic))}</div>
+    <div class="daily-grammar-point">${escapeHtml(point.point)}</div>
+    ${point.explanation ? `<details class="daily-grammar-help"><summary>查看语法讲解</summary>${escapeHtml(point.explanation)}</details>` : ''}
+    <div id="daily-grammar-card"><div class="loading">准备题目</div></div>`;
+  let ex = pickGrammarExercise(point);
+  if (!ex) {
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'GENERATE_GRAMMAR_FOR_POINT', point });
+      if (resp?.ok) {
+        point.exercises = resp.data;
+        ex = pickGrammarExercise(point);
+      }
+    } catch {}
+  }
+  if (!dailyCoach.active || task !== dailyCoach.tasks[dailyCoach.index] || !mount.isConnected) return;
+  const card = mount.querySelector('#daily-grammar-card');
+  if (!ex) {
+    card.innerHTML = `
+      <div class="empty-state">暂时无法生成这道题，语法点会保留在待复习中。</div>
+      <button id="btn-daily-skip" class="btn-secondary">跳过这一项</button>`;
+    card.querySelector('#btn-daily-skip').addEventListener('click', advanceDailyCoach);
+    return;
+  }
+  card.innerHTML = renderGrammarCardHtml(ex, 0, { mode: 'review' });
+  bindGrammarCard(card, ex, 0, dailyGrammarSession, msg => setDailySyncStatus(msg, 'error'), {
+    onResult: (isCorrect, { type }) => persistDailyGrammar(task, ex, isCorrect, type)
+  });
+}
+
+async function persistDailyGrammar(task, ex, isCorrect, type) {
+  if (dailyCoach.busy || task !== dailyCoach.tasks[dailyCoach.index]) return;
+  dailyCoach.busy = true;
+  setDailySyncStatus('正在保存语法进度…', 'saving');
+  const point = task.point;
+  const now = new Date().toISOString();
+  const nextExercise = {
+    ...ex,
+    used: isCorrect ? (ex.used || 0) + 1 : (ex.used || 0),
+    missed: !isCorrect,
+    missed_at: isCorrect ? ex.missed_at || null : now
+  };
+  const exercises = (Array.isArray(point.exercises) ? point.exercises : [])
+    .map(item => item === ex ? nextExercise : item);
+  const produced = isCorrect && type === 'compose';
+  const fields = computeNextReview(isCorrect ? 'good' : 'again', point, undefined, { produced });
+
+  const save = async () => {
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: 'UPDATE_GRAMMAR_REVIEW',
+        id: point.id,
+        fields: { ...fields, exercises },
+        correct: isCorrect
+      });
+      if (!resp?.ok) throw new Error(resp?.error || '保存失败');
+      Object.assign(point, fields, { exercises });
+      dailyCoach.reviewed++;
+      if (isCorrect) dailyCoach.correct++;
+      setDailySyncStatus('已同步', 'saved');
+      task.completed = true;
+      task.resultHtml = isCorrect
+        ? '<div class="daily-answer good">✓ 语法进度已保存</div>'
+        : '<div class="daily-answer bad">这道题已加入错题，下次会优先复习。</div>';
+      showDailyTaskResult(task.resultHtml);
+    } catch (e) {
+      dailyCoach.busy = false;
+      setDailySyncStatus(`保存失败：${e.message}`, 'error');
+      const status = document.getElementById('daily-sync-status');
+      const retry = document.createElement('button');
+      retry.className = 'btn-primary btn-sm';
+      retry.textContent = '重试保存';
+      retry.addEventListener('click', () => {
+        dailyCoach.busy = true;
+        retry.remove();
+        save();
+      });
+      status?.appendChild(retry);
+    }
+  };
+  await save();
+}
+
+function setDailySyncStatus(text, state = '') {
+  const el = document.getElementById('daily-sync-status');
+  if (!el) return;
+  el.className = `daily-sync-status ${state}`;
+  el.textContent = text;
+}
+
+function advanceDailyCoach() {
+  if (!dailyCoach.active) return;
+  stopDailyPronRec();
+  dailyCoach.busy = false;
+  dailyCoach.index++;
+  if (dailyCoach.index >= dailyCoach.tasks.length) finishDailyCoach();
+  else renderDailyCoach();
+}
+
+function finishDailyCoach() {
+  dailyCoach.finished = true;
+  dailyCoach.busy = false;
+  celebrate();
+  renderDailyCoachSummary();
+}
+
+function renderDailyCoachSummary() {
+  const el = document.getElementById('today-area');
+  const minutes = Math.max(1, Math.round((Date.now() - dailyCoach.startedAt) / 60000));
+  const pct = dailyCoach.reviewed
+    ? Math.round(dailyCoach.correct / dailyCoach.reviewed * 100)
+    : 0;
+  el.innerHTML = `
+    <div class="daily-complete">
+      <div class="daily-complete-icon">🎉</div>
+      <h2>今天的学习计划完成了</h2>
+      <p>用时 ${minutes} 分钟 · 完成 ${dailyCoach.reviewed} 次复习 · 正确率 ${pct}%</p>
+      <div class="daily-complete-note">答错的内容已经重新安排，语法错题也已保留。</div>
+      <button id="btn-daily-home" class="btn-primary">返回今日首页</button>
+      <button id="btn-daily-stats" class="btn-secondary">查看学习数据</button>
+    </div>`;
+  document.getElementById('btn-daily-home').addEventListener('click', resetDailyCoach);
+  document.getElementById('btn-daily-stats').addEventListener('click', () => {
+    resetDailyCoach(false);
+    document.querySelector('.tab[data-tab="stats"]').click();
+  });
+}
+
+function exitDailyCoach() {
+  if (dailyCoach.index > 0 && !confirm('退出今日计划？已完成的进度会保留，下次会根据最新状态重新生成。')) return;
+  stopDailyPronRec();
+  resetDailyCoach();
+}
+
+function resetDailyCoach(render = true) {
+  Object.assign(dailyCoach, {
+    active: false,
+    finished: false,
+    tasks: [],
+    index: 0,
+    startedAt: 0,
+    reviewed: 0,
+    correct: 0,
+    planSummary: null,
+    busy: false
+  });
+  if (render) renderToday();
 }
 
 // ---- 每日造句挑战: one compose exercise a day, the production channel that
