@@ -36,6 +36,11 @@ const GRAMMAR_SORTS = {
   'created_at.desc': 'created_at DESC'
 };
 
+const SENTENCE_SKILL_FIELDS = [
+  'due_date', 'interval', 'ease', 'reps', 'lapses', 'last_reviewed',
+  'produced', 'mastery'
+];
+
 // Whitelist so the sort parameter can never inject SQL
 const SORTS = {
   'created_at.desc': 'created_at DESC',
@@ -479,6 +484,133 @@ async function route(request, env) {
     const res = await db.prepare('DELETE FROM grammar_points WHERE id = ?')
       .bind(grammarIdMatch[1]).run();
     if (res.meta.changes === 0) return json({ error: '未找到该语法点' }, 404);
+    return json({ ok: true });
+  }
+
+  // ---- First-class sentence library + independent skill schedules ----
+
+  if (path === '/sentences' && method === 'GET') {
+    const userId = url.searchParams.get('user_id');
+    if (!userId) return json({ error: '缺少 user_id' }, 400);
+
+    const where = ['s.user_id = ?'];
+    const params = [userId];
+    const due = url.searchParams.get('due');
+    if (due) {
+      where.push('k.due_date <= ?');
+      params.push(due);
+    }
+    const skill = url.searchParams.get('skill');
+    if (['reconstruct', 'dictation'].includes(skill)) {
+      where.push('k.skill = ?');
+      params.push(skill);
+    }
+    const whereSql = where.join(' AND ');
+    const limit = Math.min(parseInt(url.searchParams.get('limit')) || 500, 1000);
+    const offset = parseInt(url.searchParams.get('offset')) || 0;
+
+    const count = await db.prepare(
+      `SELECT COUNT(*) AS total
+       FROM sentences s JOIN sentence_skills k ON k.sentence_id = s.id
+       WHERE ${whereSql}`
+    ).bind(...params).first();
+    const { results } = await db.prepare(
+      `SELECT s.id, s.user_id, s.text, s.translation, s.source, s.created_at,
+              k.skill, k.due_date, k."interval", k.ease, k.reps, k.lapses,
+              k.last_reviewed, k.produced, k.mastery
+       FROM sentences s JOIN sentence_skills k ON k.sentence_id = s.id
+       WHERE ${whereSql}
+       ORDER BY k.due_date ASC, s.created_at ASC
+       LIMIT ${limit} OFFSET ${offset}`
+    ).bind(...params).all();
+    return json({ data: results, total: count.total });
+  }
+
+  if (path === '/sentences' && method === 'POST') {
+    const { user_id, sentences: input } = await request.json();
+    if (!user_id || !Array.isArray(input)) {
+      return json({ error: '缺少 user_id 或 sentences' }, 400);
+    }
+
+    const clean = [];
+    const seen = new Set();
+    for (const item of input.slice(0, 50)) {
+      const text = String(item?.text || '').trim().replace(/\s+/g, ' ').slice(0, 1500);
+      const key = text.toLowerCase();
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      clean.push({
+        id: crypto.randomUUID(),
+        text,
+        translation: String(item?.translation || '').trim().slice(0, 1500) || null,
+        source: String(item?.source || '').trim().slice(0, 30) || null
+      });
+    }
+    if (clean.length === 0) return json({ error: '没有有效的句子' }, 400);
+
+    const now = new Date().toISOString();
+    const insertSentence = db.prepare(
+      `INSERT OR IGNORE INTO sentences
+       (id, user_id, text, translation, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    const insertResults = await db.batch(clean.map(item => insertSentence.bind(
+      item.id, user_id, item.text, item.translation, item.source, now
+    )));
+    const saved = insertResults.filter(result => result.meta.changes > 0).length;
+
+    const names = clean.map(item => item.text);
+    const { results: rows } = await db.prepare(
+      `SELECT id, text FROM sentences WHERE user_id = ?
+       AND text COLLATE NOCASE IN (${names.map(() => '?').join(',')})`
+    ).bind(user_id, ...names).all();
+
+    const insertSkill = db.prepare(
+      `INSERT OR IGNORE INTO sentence_skills
+       (sentence_id, user_id, skill, due_date)
+       VALUES (?, ?, ?, ?)`
+    );
+    await db.batch(rows.flatMap(row => [
+      insertSkill.bind(row.id, user_id, 'reconstruct', now),
+      insertSkill.bind(row.id, user_id, 'dictation', now)
+    ]));
+
+    return json({
+      saved,
+      skipped: clean.length - saved,
+      data: rows.map(row => ({ id: row.id, text: row.text }))
+    });
+  }
+
+  const sentenceSkillMatch =
+    path.match(/^\/sentences\/([0-9a-fA-F-]{36})\/skills\/(reconstruct|dictation)$/);
+  if (sentenceSkillMatch && method === 'PATCH') {
+    const fields = await request.json();
+    const sets = [];
+    const params = [];
+    for (const key of SENTENCE_SKILL_FIELDS) {
+      if (key in fields) {
+        sets.push(`"${key}" = ?`);
+        params.push(fields[key]);
+      }
+    }
+    if (sets.length === 0) return json({ error: '没有可更新的字段' }, 400);
+    params.push(sentenceSkillMatch[1], sentenceSkillMatch[2]);
+    const result = await db.prepare(
+      `UPDATE sentence_skills SET ${sets.join(', ')}
+       WHERE sentence_id = ? AND skill = ?`
+    ).bind(...params).run();
+    if (result.meta.changes === 0) return json({ error: '未找到该句子练习' }, 404);
+    return json({ ok: true });
+  }
+
+  const sentenceIdMatch = path.match(/^\/sentences\/([0-9a-fA-F-]{36})$/);
+  if (sentenceIdMatch && method === 'DELETE') {
+    await db.prepare('DELETE FROM sentence_skills WHERE sentence_id = ?')
+      .bind(sentenceIdMatch[1]).run();
+    const result = await db.prepare('DELETE FROM sentences WHERE id = ?')
+      .bind(sentenceIdMatch[1]).run();
+    if (result.meta.changes === 0) return json({ error: '未找到该句子' }, 404);
     return json({ ok: true });
   }
 

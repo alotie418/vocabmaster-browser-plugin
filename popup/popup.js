@@ -553,7 +553,7 @@ async function updateDueCount() {
     const resp = await chrome.runtime.sendMessage({ type: 'GET_DUE_COUNTS' });
     if (resp.ok) {
       el.textContent = resp.total > 0
-        ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个${resp.grammarDue ? ` · 语法 ${resp.grammarDue} 个` : ''}`
+        ? `今日待复习 ${resp.reviews} 个 · 新词 ${resp.news} 个${resp.sentenceDue ? ` · 句子 ${resp.sentenceDue} 项` : ''}${resp.grammarDue ? ` · 语法 ${resp.grammarDue} 个` : ''}`
         : '今日任务已完成 ✓';
     }
   } catch {}
