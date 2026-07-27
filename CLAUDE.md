@@ -134,10 +134,18 @@ search/pos/freq/mastery/tag. Tags organize words into decks: `GET /words?tag=` f
 (delimiter-LIKE), and the library / flashcard / quiz / pronounce tag `<select>`s (populated
 by `refreshTagOptions`) pass `options.tag` through to the Worker.
 
-Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS) / 测验 / 发音 /
-阅读 / 语法 / 数据.
+Practice surfaces (full-page `practice.html`): 今日 / 单词库 / 闪卡 (SRS) / 句子记词 /
+测验 / 发音 / 阅读 / 语法 / 数据.
 - **今日 (dashboard, default tab)**: streak greeting, workload tiles (待复习 / 可学新词 /
-  已复习 / 新词进度), quick-start buttons, last-7-days heat strip.
+  已复习 / 新词进度), last-7-days heat strip, and a one-click **今日学习教练**. The coach
+  builds one ordered plan from the due vocab session plus due grammar points, keeps the SRS
+  order, and inserts a grammar point after every four vocab items. `lib/daily-plan.js` chooses
+  the modality from card state: new words use sentence context when available, mature but
+  unproduced cards alternate active spelling/pronunciation, leeches use spelling, and the rest
+  use flashcard recall. Coach writes await `UPDATE_REVIEW` / `UPDATE_GRAMMAR_REVIEW` before
+  advancing, expose retry on sync failure, requeue forgotten vocab later in the same plan, and
+  preserve progress while the user visits another practice tab. The old per-mode quick starts
+  remain under 自由选择练习.
 - **阅读 (article close-reading)**: paste an article → 「开始精读」runs three AI passes in
   sequence (each fills its block when ready): ① `ANALYZE_ARTICLE` — the AI reads the passage
   directly (no client tokenizing) and returns `[{term,kind:'word'|'phrase',translation,pos,
@@ -414,7 +422,9 @@ on browsers that lack those APIs.
 
 ## Testing
 
-No automated tests for the extension; the Worker can be exercised locally with
+The daily-plan recommendation rules have lightweight Node tests:
+`node --test tests/daily-plan.test.mjs`. The remaining extension UI has no automated tests;
+the Worker can be exercised locally with
 `npx wrangler dev --local` (schema via `wrangler d1 execute vocabmaster --local --file=schema.sql`,
 token via `worker/.dev.vars`). Configure the settings in the popup's 设置 tab and use 测试连接
 (note: it spends one real Gemini request). Reload the extension after edits.
